@@ -324,6 +324,14 @@ const buttonsPayloadToUnwrappedNativeFlowContent = (
   buttons: ButtonsPayload,
 ): Record<string, unknown> =>
   interactivePayloadToMessageContent({
+    header:
+      buttons.header && (buttons.header.title || buttons.header.subtitle)
+        ? {
+            title: buttons.header.title ?? "",
+            subtitle: buttons.header.subtitle,
+            hasMediaAttachment: false,
+          }
+        : undefined,
     body: {
       text: buttons.text,
     },

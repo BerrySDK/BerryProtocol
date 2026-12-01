@@ -105,6 +105,16 @@ describe("button builders", () => {
     assert.equal(copy.interactiveMessage?.nativeFlowMessage?.buttons?.[0].name, "cta_copy");
   });
 
+  it("adds an optional title header to native flow buttons", () => {
+    const content = buttonsPayloadToNativeFlowInteractiveContent({
+      header: { title: "Cupom" },
+      text: "Oi",
+      buttons: [{ id: "c", title: "Copiar", kind: "copy_code", code: "BERRY10" }],
+    }) as { interactiveMessage: proto.Message.IInteractiveMessage };
+    assert.equal(content.interactiveMessage.header?.title, "Cupom");
+    assert.equal(content.interactiveMessage.header?.hasMediaAttachment, false);
+  });
+
   it("maps copy and url buttons", () => {
     const copy = carouselButtonToNativeFlowButton({ kind: "copy_code", title: "Copiar", code: "123" });
     assert.equal(copy.name, "cta_copy");

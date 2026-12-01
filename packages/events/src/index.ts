@@ -124,6 +124,12 @@ export interface ButtonsPayload {
   text: string;
   footer?: string;
   buttons: ButtonRow[];
+  /** Optional header shown above the text: a title and/or an image. */
+  header?: {
+    title?: string;
+    subtitle?: string;
+    image?: MediaPayload;
+  };
 }
 
 export type CarouselCardType = "image" | "video" | "mixed";

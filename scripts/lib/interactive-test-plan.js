@@ -328,42 +328,81 @@ const copyButton = (code, displayText = "Copiar") => ({
   buttonParamsJson: JSON.stringify({ display_text: displayText, copy_code: code }),
 });
 
-const replyButton = (title, id) => ({
-  name: "quick_reply",
-  buttonParamsJson: JSON.stringify({ display_text: title, id }),
-});
-
-const urlButton = (title, url) => ({
-  name: "cta_url",
-  buttonParamsJson: JSON.stringify({ display_text: title, url, merchant_url: url }),
-});
-
 /**
- * Variantes do botão de copiar. Todas usam o MESMO formato de mensagem (o que
- * já funcionou com "BERRY10"); muda só o conteúdo do código, para descobrir
- * quais códigos o WhatsApp bloqueia. Cada mensagem traz um código (C1, C2...).
+ * Variantes do botão de copiar. O cta_copy funcionou dentro do card do
+ * carrossel (que tem cabeçalho com imagem) e falhou em todas as mensagens de
+ * botões sem cabeçalho. Estas variantes testam cabeçalho e recipiente.
+ * Todas usam o código BERRY10. Cada mensagem traz um código (R0, H1...).
  */
-const copyVariant = (code, label, copyCode, extraButtons = []) => ({
-  name: `${code} ${label}`,
-  run: (client, jid) =>
-    client.relayRaw(
-      jid,
-      interactive(`Variante ${code}: ${label}\nCódigo: ${copyCode}`, [copyButton(copyCode), ...extraButtons]),
-      { additionalNodes: bizNode() },
-    ),
-});
+export const buildVariantPlan = () => {
+  const image = makeTestImage([124, 58, 237], [236, 72, 153]);
+  const copy = { id: "copiar", title: "Copiar cupom", kind: "copy_code", code: "BERRY10" };
 
-export const buildVariantPlan = () => [
-  copyVariant("C1", "letras e números (já funcionou)", "BERRY10"),
-  copyVariant("C2", "só números (código OTP)", "482913"),
-  copyVariant("C3", "números com espaço", "482 913"),
-  copyVariant("C4", "números com hífen", "482-913"),
-  copyVariant("C5", "letras + números longos", "BERRY482913"),
-  copyVariant("C6", "chave PIX tipo e-mail", "berry@pix.exemplo"),
-  copyVariant("C7", "chave PIX aleatória", "7f3c9a2e-41b8-4d6f-9c0e-2b5a8d1f6e34"),
-  copyVariant("C8", "cupom + resposta rápida", "BERRY10", [replyButton("✅ Recebi", "c8_ok")]),
-  copyVariant("C9", "cupom + link + resposta", "BERRY10", [
-    replyButton("✅ Recebi", "c9_ok"),
-    urlButton("Site", "https://www.npmjs.com/package/berryprotocol"),
-  ]),
-];
+  return [
+    {
+      name: "R0 controle: só resposta rápida (deve aparecer)",
+      run: (client, jid) =>
+        client.sendButtons(jid, { text: "Variante R0: controle, só resposta rápida", buttons: [{ id: "r0", title: "OK" }] }),
+    },
+    {
+      name: "H1 copiar + cabeçalho de texto",
+      run: (client, jid) =>
+        client.sendButtons(jid, {
+          header: { title: "Cupom de desconto" },
+          text: "Variante H1: cabeçalho de texto",
+          footer: "BerryProtocol",
+          buttons: [copy],
+        }),
+    },
+    {
+      name: "H2 copiar + cabeçalho com imagem",
+      run: (client, jid) =>
+        client.sendButtons(jid, {
+          header: { title: "Cupom de desconto", image: { buffer: image, mimetype: "image/png" } },
+          text: "Variante H2: cabeçalho com imagem",
+          footer: "BerryProtocol",
+          buttons: [copy],
+        }),
+    },
+    {
+      name: "H3 copiar + cabeçalho de texto + viewOnce",
+      run: (client, jid) =>
+        client.relayRaw(
+          jid,
+          {
+            viewOnceMessage: {
+              message: interactive("Variante H3: cabeçalho de texto + viewOnce", [copyButton("BERRY10", "Copiar cupom")], {
+                header: { title: "Cupom de desconto", hasMediaAttachment: false },
+              }),
+            },
+          },
+          { additionalNodes: bizNode() },
+        ),
+    },
+    {
+      name: "H4 carrossel de 1 card só com copiar",
+      run: (client, jid) =>
+        client.sendCarousel(jid, {
+          text: "Variante H4: carrossel com 1 card",
+          cards: [
+            {
+              title: "Cupom de desconto",
+              body: "Toque para copiar o cupom.",
+              image: { buffer: image, mimetype: "image/png" },
+              buttons: [copy],
+            },
+          ],
+        }),
+    },
+    {
+      name: "H5 imagem + copiar + resposta rápida",
+      run: (client, jid) =>
+        client.sendButtons(jid, {
+          header: { title: "Cupom de desconto", image: { buffer: image, mimetype: "image/png" } },
+          text: "Variante H5: imagem + copiar + resposta",
+          footer: "BerryProtocol",
+          buttons: [copy, { id: "h5_ok", title: "✅ Usei" }],
+        }),
+    },
+  ];
+};

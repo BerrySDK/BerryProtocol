@@ -485,12 +485,27 @@ export class BerrySocket {
   }
 
   async sendReplyButtonsMessage(to: string, buttons: ButtonsPayload): Promise<WAMessage> {
-    return this.relayPreparedMessage(
-      "buttons",
-      to,
-      buttonsPayloadToNativeFlowInteractiveContent(buttons),
-      { additionalNodes: interactiveNativeFlowAdditionalNodes() },
-    );
+    const content = buttonsPayloadToNativeFlowInteractiveContent(buttons);
+
+    const image = buttons.header?.image;
+    if (image) {
+      // Same upload path carousel cards use; the image becomes the header.
+      const media = await prepareWAMessageMedia(this.toCarouselImageMediaMessage(image), {
+        upload: this.requireSocket().waUploadToServer,
+        logger: this.logger,
+      });
+      const interactive = (content as { interactiveMessage: proto.Message.IInteractiveMessage }).interactiveMessage;
+      interactive.header = {
+        title: buttons.header?.title ?? "",
+        subtitle: buttons.header?.subtitle,
+        hasMediaAttachment: true,
+        imageMessage: media.imageMessage ?? undefined,
+      };
+    }
+
+    return this.relayPreparedMessage("buttons", to, content, {
+      additionalNodes: interactiveNativeFlowAdditionalNodes(),
+    });
   }
 
   async sendListMessage(to: string, list: ListPayload): Promise<WAMessage> {

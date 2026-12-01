@@ -490,11 +490,12 @@ export class BerryClient {
   /** One-tap "copy" button, e.g. for OTP codes, PIX keys or coupons. */
   async sendCopyButton(
     to: string,
-    payload: { text: string; code: string; buttonText?: string; footer?: string },
+    payload: { text: string; code: string; buttonText?: string; footer?: string; header?: ButtonsPayload["header"] },
   ): Promise<OutgoingMessage> {
     return this.sendButtons(to, {
       text: payload.text,
       footer: payload.footer,
+      header: payload.header,
       buttons: [{ id: "copy_code", title: payload.buttonText ?? "Copiar código", kind: "copy_code", code: payload.code }],
     });
   }
@@ -1035,9 +1036,20 @@ export class BerryClient {
         buttons: content.buttonsMessage,
       };
 
+      const headerImage = content.buttonsMessage.header?.image;
+      const buttons: ButtonsPayload = headerImage
+        ? {
+            ...content.buttonsMessage,
+            header: {
+              ...content.buttonsMessage.header,
+              image: { ...headerImage, buffer: (await this.media.load(headerImage)).buffer },
+            },
+          }
+        : content.buttonsMessage;
+
       return {
         message,
-        dispatch: (recipientJid) => this.socket.sendReplyButtonsMessage(recipientJid, content.buttonsMessage!),
+        dispatch: (recipientJid) => this.socket.sendReplyButtonsMessage(recipientJid, buttons),
       };
     }
 
