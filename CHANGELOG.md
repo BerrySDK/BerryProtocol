@@ -4,6 +4,12 @@ All notable changes to this public repository will be documented here.
 
 ## Unreleased
 
+### Fixed (validated on a real device)
+
+- copy-code (`cta_copy`) buttons were dropped by WhatsApp unless the message had a header; Berry now adds one automatically (first line of the text, or the footer/button label). Button messages also accept an explicit `header` with title and/or image
+- reactions to this session's own messages were ignored because `fromMe` was missing; it is now detected automatically
+- legacy `buttonsMessage` is relayed with the `biz` node current clients require
+
 ### Added (messaging)
 
 - new events: `call.received`, `group.participants`, `group.update`, `message.edited`, `message.deleted` and `poll.vote` (votes are decrypted and mapped back to option names)

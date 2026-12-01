@@ -96,13 +96,28 @@ describe("button builders", () => {
     );
   });
 
-  it("keeps native flow buttons unwrapped (validated format)", () => {
-    const copy = buttonsPayloadToNativeFlowInteractiveContent({
-      text: "Cupom",
-      buttons: [{ id: "c", title: "Copiar", kind: "copy_code", code: "BERRY10" }],
-    }) as { viewOnceMessage?: unknown; interactiveMessage?: proto.Message.IInteractiveMessage };
-    assert.equal(copy.viewOnceMessage, undefined);
-    assert.equal(copy.interactiveMessage?.nativeFlowMessage?.buttons?.[0].name, "cta_copy");
+  it("adds a header to messages with a copy button (required by WhatsApp)", () => {
+    type Content = { viewOnceMessage?: unknown; interactiveMessage: proto.Message.IInteractiveMessage };
+    const copy = { id: "c", title: "Copiar", kind: "copy_code" as const, code: "482913" };
+
+    const multiLine = buttonsPayloadToNativeFlowInteractiveContent({
+      text: "*Código de verificação*\nSeu código é 482913.",
+      buttons: [copy],
+    }) as Content;
+    assert.equal(multiLine.viewOnceMessage, undefined);
+    assert.equal(multiLine.interactiveMessage.header?.title, "Código de verificação");
+    assert.equal(multiLine.interactiveMessage.body?.text, "Seu código é 482913.");
+
+    const singleLine = buttonsPayloadToNativeFlowInteractiveContent({ text: "Seu código", footer: "Berry", buttons: [copy] }) as Content;
+    assert.equal(singleLine.interactiveMessage.header?.title, "Berry");
+    assert.equal(singleLine.interactiveMessage.body?.text, "Seu código");
+
+    const explicit = buttonsPayloadToNativeFlowInteractiveContent({ header: { title: "Meu título" }, text: "a\nb", buttons: [copy] }) as Content;
+    assert.equal(explicit.interactiveMessage.header?.title, "Meu título");
+    assert.equal(explicit.interactiveMessage.body?.text, "a\nb");
+
+    const replyOnly = buttonsPayloadToNativeFlowInteractiveContent({ text: "a\nb", buttons: [{ id: "r", title: "R" }] }) as Content;
+    assert.equal(replyOnly.interactiveMessage.header, null);
   });
 
   it("adds an optional title header to native flow buttons", () => {

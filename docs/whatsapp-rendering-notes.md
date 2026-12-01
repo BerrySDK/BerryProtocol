@@ -155,9 +155,23 @@ buttonsMessage: proto.Message.ButtonsMessage.fromObject({
 
 ### Copy code buttons
 
-Status: working
+Status: working **only with a header**
 
-Berry copy-code buttons render correctly when sent through the same native-flow interactive path used for reply buttons, but with the native button name `cta_copy`.
+Berry copy-code buttons render through the same native-flow interactive path used for reply buttons, with the native button name `cta_copy`, **but current clients drop the whole message when it has no `header`**.
+
+Device test (December 2026), same session and recipient:
+
+| Message | Header | Result |
+| --- | --- | --- |
+| `cta_copy` alone, any code (`BERRY10`, `482913`, PIX keys...) | none | not shown |
+| `cta_copy` + `quick_reply` / `cta_url` | none | not shown |
+| `cta_copy` wrapped in `viewOnceMessage` | none | not shown |
+| `cta_copy` with `header: { title }` | text | **shown** |
+| `cta_copy` with an image header | image | **shown** |
+| `cta_copy` inside a carousel card (cards always have a header) | image | **shown** |
+| `quick_reply` / `cta_url` without header | none | shown |
+
+Berry therefore adds a header automatically when a message has a copy button and none was given (`ensureHeaderForCopyButtons` in `packages/wa-message`): the first line of a multi-line text becomes the title, otherwise the footer or the button label. Pass `header` explicitly to control it.
 
 Working builder:
 

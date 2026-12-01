@@ -311,14 +311,43 @@ export const wrapInViewOnce = (content: Record<string, unknown>): Record<string,
   },
 });
 
+/** Strips WhatsApp markdown (*bold*, _italic_, ~strike~, `mono`) from a line. */
+const stripWhatsAppMarkdown = (text: string): string => text.replace(/[*_~`]/g, "").trim();
+
+/**
+ * WhatsApp only renders `cta_copy` when the interactive message has a header
+ * (validated on devices: every copy button without a header was dropped, the
+ * same message with just a title header rendered). When a copy button is
+ * present and no header was given, one is derived: the first line of a
+ * multi-line text becomes the title, otherwise the footer or button label.
+ */
+export const ensureHeaderForCopyButtons = (buttons: ButtonsPayload): ButtonsPayload => {
+  const hasCopyButton = buttons.buttons.some(
+    (button, index) => carouselButtonToNativeFlowButton(button, index).name === "cta_copy",
+  );
+  if (!hasCopyButton || buttons.header?.title || buttons.header?.subtitle || buttons.header?.image) {
+    return buttons;
+  }
+
+  const [firstLine, ...rest] = buttons.text.split("\n");
+  const body = rest.join("\n").trim();
+  if (body && stripWhatsAppMarkdown(firstLine)) {
+    return { ...buttons, header: { title: stripWhatsAppMarkdown(firstLine) }, text: body };
+  }
+
+  const copyButton = buttons.buttons.find((button) => button.kind === "copy_code");
+  const title = buttons.footer ?? copyButton?.title ?? "Código";
+  return { ...buttons, header: { title } };
+};
+
 /**
  * Native-flow buttons (quick_reply, cta_url, cta_copy), sent unwrapped — the
- * format validated on real devices. Wrapping cta_copy in viewOnceMessage did
- * not help in device tests, so it is not done.
+ * format validated on real devices. Messages with a copy button get a header
+ * (see {@link ensureHeaderForCopyButtons}).
  */
 export const buttonsPayloadToNativeFlowInteractiveContent = (
   buttons: ButtonsPayload,
-): Record<string, unknown> => buttonsPayloadToUnwrappedNativeFlowContent(buttons);
+): Record<string, unknown> => buttonsPayloadToUnwrappedNativeFlowContent(ensureHeaderForCopyButtons(buttons));
 
 const buttonsPayloadToUnwrappedNativeFlowContent = (
   buttons: ButtonsPayload,
