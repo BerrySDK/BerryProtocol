@@ -36,10 +36,14 @@ export const updateDescriptionBodySchema = z.object({
 
 export const groupInviteBodySchema = z.object({
   jid: z.string().min(1),
-  inviteCode: z.string().optional(),
-  inviteExpiration: z.number().int().positive().optional(),
-  groupName: z.string().optional(),
+  /** Phone numbers or JIDs that should receive the invite card. */
+  numbers: z.array(z.string().min(1)).min(1),
   caption: z.string().optional(),
+});
+
+export const acceptInviteBodySchema = z.object({
+  /** Invite code or full https://chat.whatsapp.com/... link. */
+  inviteCode: z.string().min(1),
 });
 
 export const updateMembersBodySchema = z.object({

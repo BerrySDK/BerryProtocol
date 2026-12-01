@@ -1,8 +1,12 @@
 import { InstanceManager } from "../../managers/InstanceManager.js";
-import { notImplementedYet } from "../shared/todo.js";
+import { toMediaPayload } from "../../utils/media-input.js";
 
 export class ProfileService {
   constructor(private readonly manager: InstanceManager) {}
+
+  private async profile(instanceName: string) {
+    return (await this.manager.getProvider(instanceName)).profile;
+  }
 
   async fetchBusinessProfile(instanceName: string, input: { jid?: string }) {
     const state = await this.manager.getConnectionState(instanceName);
@@ -16,30 +20,41 @@ export class ProfileService {
   }
 
   async fetchProfile(instanceName: string, input: { jid?: string }) {
+    const provider = await this.manager.getProvider(instanceName);
     const state = await this.manager.getConnectionState(instanceName);
     const instance = await this.manager.getInstance(instanceName);
+    const jid = input.jid ?? provider.profile.jid();
+    const profilePictureUrl = jid
+      ? await provider.chats.profilePictureUrl(jid).catch(() => undefined)
+      : undefined;
+
     return {
       instanceName,
-      jid: input.jid,
+      jid,
       phoneNumber: instance.phoneNumber,
+      profilePictureUrl: profilePictureUrl ?? null,
       connectionState: state,
     };
   }
 
-  async updateName(_instanceName: string, _input: { name: string }) {
-    notImplementedYet("profile name updates are not exposed by BerryProtocol yet.");
+  async updateName(instanceName: string, input: { name: string }) {
+    await (await this.profile(instanceName)).updateName(input.name);
+    return { name: input.name };
   }
 
-  async updateStatus(_instanceName: string, _input: { status: string }) {
-    notImplementedYet("profile status updates are not exposed by BerryProtocol yet.");
+  async updateStatus(instanceName: string, input: { status: string }) {
+    await (await this.profile(instanceName)).updateStatus(input.status);
+    return { status: input.status };
   }
 
-  async updatePicture(_instanceName: string, _input: { url?: string; path?: string; base64?: string }) {
-    notImplementedYet("profile picture updates are not exposed by BerryProtocol yet.");
+  async updatePicture(instanceName: string, input: { url?: string; path?: string; base64?: string }) {
+    await (await this.profile(instanceName)).updatePicture(await toMediaPayload(input));
+    return { updated: true };
   }
 
-  async removePicture(_instanceName: string) {
-    notImplementedYet("profile picture removal is not exposed by BerryProtocol yet.");
+  async removePicture(instanceName: string) {
+    await (await this.profile(instanceName)).removePicture();
+    return { removed: true };
   }
 
   async privacySettings(instanceName: string) {

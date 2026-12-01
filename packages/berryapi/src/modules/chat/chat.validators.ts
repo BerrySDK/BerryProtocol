@@ -32,6 +32,14 @@ export const blockStatusBodySchema = z.object({
 
 export const findContactsBodySchema = z.object({
   query: z.string().optional(),
+  /** Restrict message search to one chat. */
+  jid: z.string().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+});
+
+export const archiveBodySchema = z.object({
+  jid: z.string().min(1),
+  archived: z.boolean().default(true),
 });
 
 export const base64BodySchema = z.object({

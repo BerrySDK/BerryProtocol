@@ -189,11 +189,11 @@ await client.sendButtons(chatId, {
   buttons: [
     {
       id: "buy",
-      text: "Buy now",
+      title: "Buy now",
     },
     {
       id: "support",
-      text: "Support",
+      title: "Support",
     },
   ],
 });
@@ -206,6 +206,7 @@ await client.sendButtons(chatId, {
 ```ts
 await client.sendList(chatId, {
   title: "Menu",
+  text: "Choose a pizza",
   buttonText: "Open",
   sections: [
     {
@@ -229,6 +230,13 @@ await client.sendList(chatId, {
 await client.sendCopyButton(chatId, {
   text: "Your verification code",
   code: "458921",
+  buttonText: "Copy code",
+});
+
+await client.sendUrlButton(chatId, {
+  text: "Track your order",
+  buttonText: "Open",
+  url: "https://example.com/orders/123",
 });
 ```
 
@@ -244,6 +252,8 @@ await client.sendCarousel(chatId, {
       title: "Berry Burger",
       body: "Special burger",
       footer: "BerryProtocol",
+      image: { url: "https://example.com/burger.jpg" }, // every card needs an image or a video
+      buttons: [{ id: "buy_burger", title: "Buy", kind: "quick_reply" }],
     },
   ],
 });
@@ -251,44 +261,125 @@ await client.sendCarousel(chatId, {
 
 ---
 
-# Realtime Events
-
-BerryProtocol exposes typed realtime events for modern automation systems.
+# Polls
 
 ```ts
-client.on("message.received", console.log);
+await client.sendPoll(chatId, {
+  name: "Which plan do you want?",
+  options: ["Basic", "Pro", "Enterprise"],
+  selectableCount: 1, // 0 = multiple choice
+});
 
-client.on("message.updated", console.log);
+client.on("poll.vote", ({ voter, selectedOptions }) => {
+  console.log(voter, "voted", selectedOptions); // option names, already decrypted
+});
+```
 
-client.on("message.reaction", console.log);
+---
 
-client.on("presence.update", console.log);
+# Realtime Events
 
-client.on("connection.update", console.log);
+```ts
+client.on("message.received", (message) => {
+  // message.type: text | image | video | sticker | audio | document | poll | buttons | list | ...
+  // message.selectedButtonId is set when the user taps a button or list row
+  console.log(message.pushName, message.type, message.selectedButtonId);
+});
+
+client.on("message.ack", ({ messageId, ack }) => {}); // sent | delivered | read | failed
+client.on("message.edited", ({ messageId, text }) => {});
+client.on("message.deleted", ({ messageId, deletedBy }) => {});
+client.on("poll.vote", ({ selectedOptions }) => {});
+client.on("call.received", ({ from, isVideo, autoRejected }) => {});
+client.on("group.participants", ({ groupId, action, participants }) => {});
+client.on("group.update", ({ id, subject, announce }) => {});
+client.on("presence.update", ({ id, status }) => {});
+client.on("connection.open", () => {});
+client.on("connection.close", ({ reason, willReconnect }) => {});
+client.on("connection.failed", ({ attempts }) => {});
 ```
 
 ---
 
 # Media Support
 
-Supported media flows include:
-
-* images
-* videos
-* audio
-* voice notes
-* stickers
-* documents
-* GIFs
-
-Example:
+Images, videos, GIFs, stickers, audio, voice notes and documents. Media accepts
+`url`, `path`, `base64` or `buffer`.
 
 ```ts
-await client.sendImage(chatId, {
-  url: "./image.png",
-  caption: "BerryProtocol",
+await client.sendImage(chatId, { path: "./image.png", caption: "BerryProtocol" });
+await client.sendVideo(chatId, { url: "https://example.com/clip.mp4", caption: "Video" });
+await client.sendVideo(chatId, { path: "./loop.mp4" }, { gifPlayback: true });
+await client.sendSticker(chatId, { path: "./sticker.webp" }); // 512x512 WebP
+await client.sendVoiceNote(chatId, { path: "./note.ogg" }); // OGG/Opus
+await client.sendDocument(chatId, { base64: "JVBERi0...", fileName: "invoice.pdf" });
+```
+
+Phone numbers are accepted anywhere a chat id is expected (`"5511999999999"` or
+`"5511999999999@s.whatsapp.net"`). Use `client.checkNumber()` to get the exact JID
+WhatsApp uses, which matters for Brazilian numbers with or without the extra 9.
+
+---
+
+# Groups, Chats & Profile
+
+```ts
+const group = await client.groups.create("Support", ["5511999999999"]);
+await client.groups.addParticipants(group.id, ["5511888888888"]);
+await client.groups.promoteParticipants(group.id, ["5511888888888"]);
+await client.groups.updateSetting(group.id, "announcement"); // only admins send
+const link = await client.groups.inviteLink(group.id);
+await client.groups.sendInvite(group.id, ["5511777777777"], "Join us!");
+
+await client.chats.markRead(chatId);
+await client.chats.archive(chatId);
+await client.chats.block(chatId);
+await client.chats.deleteMessage(chatId, messageId);
+const photo = await client.chats.profilePictureUrl(chatId);
+
+await client.profile.updateName("Berry Bot");
+await client.profile.updateStatus("Online 24/7");
+
+// Local history (SQLite), accent-insensitive
+const results = client.search.messages({ query: "pedido", chat: chatId });
+```
+
+---
+
+# Anti-Ban Pacing
+
+Every send goes through a queue with a per-minute budget, a minimum gap per chat
+and random jitter. It is on by default and can be tuned or disabled:
+
+```ts
+const client = new BerryProtocol({
+  sessionId: "default",
+  rateLimit: {
+    maxPerMinute: 40,
+    minIntervalPerChatMs: 800,
+    jitterMs: 300,
+    typingSimulation: true, // shows "typing…" before text messages
+  },
+  rejectCalls: true, // auto-reject incoming calls
+  autoReadMessages: false, // blue ticks on arrival
+  alwaysOnline: false,
 });
 ```
+
+---
+
+# Interactive Test (Windows)
+
+Sends every interactive message type to a phone so you can check how they render:
+
+```bat
+testar-todas-interativas.cmd 11999999999
+```
+
+Scan the QR code with the WhatsApp account that will **send**, then tap the
+buttons on the phone that **receives**: replies and poll votes show up in the
+terminal. Options: `--novo` (new QR), `--qr-grande` (bigger QR),
+`--pareamento=<number>` (8-digit pairing code instead of QR).
 
 ---
 
@@ -339,9 +430,11 @@ src/
 # Useful Scripts
 
 ```bash
-npm run build
-npm run clean
-npm run prepublishOnly
+npm run build   # compile every package
+npm test        # unit tests
+npm run lint    # ESLint
+npm run check   # lint + build + test
+npm run clean   # remove build output
 ```
 
 ---

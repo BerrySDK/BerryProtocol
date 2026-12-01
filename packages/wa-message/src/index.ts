@@ -14,6 +14,7 @@ import {
   type InteractivePayload,
   type ListPayload,
   type MessageAck,
+  type PollPayload,
 } from "@berrysdk/events";
 import {
   normalizeMessageContent,
@@ -509,6 +510,69 @@ export const extractButtonsPayload = (
   };
 };
 
+/** Returns the poll definition of a poll creation message (any version). */
+export const extractPollPayload = (
+  message: NonNullable<WAMessage["message"]>,
+): PollPayload | null => {
+  const poll =
+    message.pollCreationMessage ??
+    message.pollCreationMessageV2 ??
+    message.pollCreationMessageV3 ??
+    message.pollCreationMessageV5;
+  if (!poll) {
+    return null;
+  }
+
+  return {
+    name: poll.name ?? "",
+    options: (poll.options ?? []).map((option) => option.optionName ?? ""),
+    selectableCount: poll.selectableOptionsCount ?? undefined,
+  };
+};
+
+/** Finds the contextInfo of whatever content field the message carries. */
+const extractContextInfo = (
+  message: NonNullable<WAMessage["message"]>,
+): proto.IContextInfo | undefined => {
+  for (const value of Object.values(message)) {
+    if (value && typeof value === "object" && "contextInfo" in value) {
+      const contextInfo = (value as { contextInfo?: proto.IContextInfo | null }).contextInfo;
+      if (contextInfo) {
+        return contextInfo;
+      }
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Detects an edit ("message edited") protocol message and returns the edited
+ * message id and its new text.
+ */
+export const extractMessageEdit = (
+  waMessage: WAMessage,
+): { messageId: string; text: string } | null => {
+  const protocol = normalizeMessageContent(waMessage.message)?.protocolMessage;
+  if (protocol?.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT || !protocol.key?.id) {
+    return null;
+  }
+
+  return {
+    messageId: protocol.key.id,
+    text: normalizeMessageText(protocol.editedMessage) ?? "",
+  };
+};
+
+/** Detects a "deleted for everyone" protocol message and returns the deleted id. */
+export const extractMessageRevoke = (waMessage: WAMessage): { messageId: string } | null => {
+  const protocol = normalizeMessageContent(waMessage.message)?.protocolMessage;
+  if (protocol?.type !== proto.Message.ProtocolMessage.Type.REVOKE || !protocol.key?.id) {
+    return null;
+  }
+
+  return { messageId: protocol.key.id };
+};
+
 export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage | null => {
   const key = waMessage.key;
   // Unwrap ephemeral / view-once / edited / document-with-caption containers so
@@ -529,6 +593,7 @@ export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage 
 
   const selection = extractButtonSelection(message);
   const remoteJid = key.remoteJid ?? "";
+  const contextInfo = extractContextInfo(message);
   const base = {
     id: key.id ?? randomUUID(),
     to: remoteJid,
@@ -537,6 +602,11 @@ export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage 
     from: key.participant ?? remoteJid,
     timestamp: messageTimestampToIso(waMessage.messageTimestamp),
     ack: ackFromWebMessageStatus(waMessage.status),
+    fromMe: Boolean(key.fromMe),
+    isGroup: remoteJid.endsWith("@g.us"),
+    ...(waMessage.pushName ? { pushName: waMessage.pushName } : {}),
+    ...(contextInfo?.stanzaId ? { quotedMessageId: contextInfo.stanzaId } : {}),
+    ...(contextInfo?.mentionedJid?.length ? { mentions: [...contextInfo.mentionedJid] } : {}),
     ...selection,
   } as const;
 
@@ -559,12 +629,47 @@ export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage 
     };
   }
 
+  if (message.videoMessage) {
+    return {
+      ...base,
+      type: "video",
+      media: {
+        mimetype: message.videoMessage.mimetype ?? undefined,
+        caption: message.videoMessage.caption ?? undefined,
+        gifPlayback: message.videoMessage.gifPlayback ?? undefined,
+        seconds: message.videoMessage.seconds ?? undefined,
+      },
+    };
+  }
+
+  if (message.stickerMessage) {
+    return {
+      ...base,
+      type: "sticker",
+      media: {
+        mimetype: message.stickerMessage.mimetype ?? undefined,
+        isAnimated: message.stickerMessage.isAnimated ?? undefined,
+      },
+    };
+  }
+
+  const poll = extractPollPayload(message);
+  if (poll) {
+    return {
+      ...base,
+      type: "poll",
+      poll,
+    };
+  }
+
   if (message.audioMessage) {
     return {
       ...base,
       type: "audio",
       media: {
         mimetype: message.audioMessage.mimetype ?? undefined,
+        ptt: message.audioMessage.ptt ?? undefined,
+        seconds: message.audioMessage.seconds ?? undefined,
       },
     };
   }

@@ -1,20 +1,10 @@
 import { z } from "zod";
+import { BERRY_API_EVENT_NAMES } from "../../types/index.js";
 import { instanceNameParamsSchema } from "../instance/instance.validators.js";
 
 export { instanceNameParamsSchema };
 
-const eventNameSchema = z.enum([
-  "connection.update",
-  "qrcode.updated",
-  "messages.upsert",
-  "messages.update",
-  "messages.delete",
-  "chats.update",
-  "contacts.update",
-  "groups.update",
-  "presence.update",
-  "send.message",
-]);
+const eventNameSchema = z.enum(BERRY_API_EVENT_NAMES);
 
 export const setWebhookBodySchema = z.object({
   enabled: z.boolean().default(true),

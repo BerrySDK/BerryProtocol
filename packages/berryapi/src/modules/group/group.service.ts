@@ -1,5 +1,6 @@
 import { InstanceManager } from "../../managers/InstanceManager.js";
-import { notImplementedYet } from "../shared/todo.js";
+import { HttpError } from "../../utils/http-error.js";
+import { toMediaPayload } from "../../utils/media-input.js";
 
 type GroupRecord = {
   id?: string;
@@ -16,41 +17,69 @@ const findGroup = async (manager: InstanceManager, instanceName: string, jid: st
 export class GroupService {
   constructor(private readonly manager: InstanceManager) {}
 
-  async create(_instanceName: string, _input: { subject: string; participants: string[] }) {
-    notImplementedYet("group creation is not exposed by BerryProtocol yet.");
+  private async groups(instanceName: string) {
+    return (await this.manager.getProvider(instanceName)).groups;
   }
 
-  async updatePicture(_instanceName: string, _input: { jid: string; url?: string; path?: string; base64?: string }) {
-    notImplementedYet("group picture update is not exposed by BerryProtocol yet.");
+  async create(instanceName: string, input: { subject: string; participants: string[] }) {
+    return (await this.groups(instanceName)).create(input.subject, input.participants);
   }
 
-  async updateSubject(_instanceName: string, _input: { jid: string; subject: string }) {
-    notImplementedYet("group subject update is not exposed by BerryProtocol yet.");
+  async updatePicture(instanceName: string, input: { jid: string; url?: string; path?: string; base64?: string }) {
+    await (await this.groups(instanceName)).updatePicture(input.jid, await toMediaPayload(input));
+    return { jid: input.jid, updated: true };
   }
 
-  async updateDescription(_instanceName: string, _input: { jid: string; description?: string }) {
-    notImplementedYet("group description update is not exposed by BerryProtocol yet.");
+  async updateSubject(instanceName: string, input: { jid: string; subject: string }) {
+    await (await this.groups(instanceName)).updateSubject(input.jid, input.subject);
+    return { jid: input.jid, subject: input.subject };
   }
 
-  async inviteCode(_instanceName: string) {
-    notImplementedYet("group invite code lookup is not exposed by BerryProtocol yet.");
+  async updateDescription(instanceName: string, input: { jid: string; description?: string }) {
+    await (await this.groups(instanceName)).updateDescription(input.jid, input.description);
+    return { jid: input.jid, description: input.description ?? "" };
   }
 
-  async revokeInviteCode(_instanceName: string, _input: { jid: string }) {
-    notImplementedYet("group invite code revoke is not exposed by BerryProtocol yet.");
+  async inviteCode(instanceName: string, input: { jid: string }) {
+    const inviteCode = await (await this.groups(instanceName)).inviteCode(input.jid);
+    if (!inviteCode) {
+      throw new HttpError(403, "Could not get the invite code. This session must be a group admin.");
+    }
+    return { jid: input.jid, inviteCode, inviteUrl: `https://chat.whatsapp.com/${inviteCode}` };
   }
 
-  async sendInvite(_instanceName: string, _input: { jid: string; inviteCode?: string; inviteExpiration?: number; groupName?: string; caption?: string }) {
-    notImplementedYet("group invite sending is not exposed by BerryProtocol yet.");
+  async revokeInviteCode(instanceName: string, input: { jid: string }) {
+    const inviteCode = await (await this.groups(instanceName)).revokeInvite(input.jid);
+    return {
+      jid: input.jid,
+      inviteCode,
+      inviteUrl: inviteCode ? `https://chat.whatsapp.com/${inviteCode}` : undefined,
+    };
   }
 
-  async findByInviteCode(_instanceName: string, _input: { inviteCode: string }) {
-    notImplementedYet("find group by invite code is not exposed by BerryProtocol yet.");
+  async sendInvite(instanceName: string, input: { jid: string; numbers: string[]; caption?: string }) {
+    return (await this.groups(instanceName)).sendInvite(input.jid, input.numbers, input.caption);
+  }
+
+  async findByInviteCode(instanceName: string, input: { inviteCode: string }) {
+    return (await this.groups(instanceName)).inviteInfo(input.inviteCode);
+  }
+
+  async acceptInvite(instanceName: string, input: { inviteCode: string }) {
+    const groupJid = await (await this.groups(instanceName)).join(input.inviteCode);
+    return { groupJid };
   }
 
   async findByJid(instanceName: string, input: { jid: string }) {
-    const group = await findGroup(this.manager, instanceName, input.jid);
-    return group ?? {};
+    try {
+      return await (await this.groups(instanceName)).metadata(input.jid);
+    } catch {
+      const group = await findGroup(this.manager, instanceName, input.jid);
+      if (!group) {
+        throw new HttpError(404, `Group ${input.jid} not found.`);
+      }
+      return group;
+    }
   }
 
   async fetchAll(instanceName: string) {
@@ -58,26 +87,46 @@ export class GroupService {
   }
 
   async members(instanceName: string, input: { jid: string }) {
-    const group = await findGroup(this.manager, instanceName, input.jid);
+    const metadata = await (await this.groups(instanceName)).metadata(input.jid);
     return {
       jid: input.jid,
-      participants: Array.isArray(group?.participants) ? group.participants : [],
+      participants: metadata.participants ?? [],
     };
   }
 
-  async updateMembers(_instanceName: string, _input: { jid: string; participants: string[]; action: string }) {
-    notImplementedYet("group membership updates are not exposed by BerryProtocol yet.");
+  async updateMembers(
+    instanceName: string,
+    input: { jid: string; participants: string[]; action: "add" | "remove" | "promote" | "demote" | "approve" | "reject" },
+  ) {
+    const groups = await this.groups(instanceName);
+    const actions = {
+      add: groups.addParticipants,
+      remove: groups.removeParticipants,
+      promote: groups.promoteParticipants,
+      demote: groups.demoteParticipants,
+      approve: groups.approveJoinRequests,
+      reject: groups.rejectJoinRequests,
+    } as const;
+
+    const results = await actions[input.action](input.jid, input.participants);
+    return { jid: input.jid, action: input.action, results };
   }
 
-  async updateSetting(_instanceName: string, _input: { jid: string; setting: string }) {
-    notImplementedYet("group setting updates are not exposed by BerryProtocol yet.");
+  async updateSetting(
+    instanceName: string,
+    input: { jid: string; setting: "announcement" | "not_announcement" | "locked" | "unlocked" },
+  ) {
+    await (await this.groups(instanceName)).updateSetting(input.jid, input.setting);
+    return { jid: input.jid, setting: input.setting };
   }
 
-  async toggleEphemeral(_instanceName: string, _input: { jid: string; expiration: number }) {
-    notImplementedYet("group ephemeral updates are not exposed by BerryProtocol yet.");
+  async toggleEphemeral(instanceName: string, input: { jid: string; expiration: number }) {
+    await (await this.groups(instanceName)).setEphemeral(input.jid, input.expiration);
+    return { jid: input.jid, expiration: input.expiration };
   }
 
-  async leave(_instanceName: string, _input: { jid: string }) {
-    notImplementedYet("group leave is not exposed by BerryProtocol yet.");
+  async leave(instanceName: string, input: { jid: string }) {
+    await (await this.groups(instanceName)).leave(input.jid);
+    return { jid: input.jid, left: true };
   }
 }

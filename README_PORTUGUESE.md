@@ -189,11 +189,11 @@ await client.sendButtons(chatId, {
   buttons: [
     {
       id: "buy",
-      text: "Comprar agora",
+      title: "Comprar agora",
     },
     {
       id: "support",
-      text: "Suporte",
+      title: "Suporte",
     },
   ],
 });
@@ -206,6 +206,7 @@ await client.sendButtons(chatId, {
 ```ts
 await client.sendList(chatId, {
   title: "Menu",
+  text: "Escolha uma pizza",
   buttonText: "Abrir",
   sections: [
     {
@@ -229,6 +230,13 @@ await client.sendList(chatId, {
 await client.sendCopyButton(chatId, {
   text: "Seu código de verificação",
   code: "458921",
+  buttonText: "Copiar código",
+});
+
+await client.sendUrlButton(chatId, {
+  text: "Acompanhe seu pedido",
+  buttonText: "Abrir",
+  url: "https://example.com/orders/123",
 });
 ```
 
@@ -244,6 +252,8 @@ await client.sendCarousel(chatId, {
       title: "Berry Burger",
       body: "Hambúrguer especial",
       footer: "BerryProtocol",
+      image: { url: "https://example.com/burger.jpg" }, // todo card precisa de imagem ou vídeo
+      buttons: [{ id: "buy_burger", title: "Comprar", kind: "quick_reply" }],
     },
   ],
 });
@@ -251,44 +261,125 @@ await client.sendCarousel(chatId, {
 
 ---
 
-# Eventos em Tempo Real
-
-BerryProtocol disponibiliza eventos tipados em tempo real para sistemas modernos de automação.
+# Enquetes
 
 ```ts
-client.on("message.received", console.log);
+await client.sendPoll(chatId, {
+  name: "Qual plano você quer?",
+  options: ["Básico", "Pro", "Empresa"],
+  selectableCount: 1, // 0 = múltipla escolha
+});
 
-client.on("message.updated", console.log);
+client.on("poll.vote", ({ voter, selectedOptions }) => {
+  console.log(voter, "voted", selectedOptions); // nomes das opções, já decifrados
+});
+```
 
-client.on("message.reaction", console.log);
+---
 
-client.on("presence.update", console.log);
+# Eventos em Tempo Real
 
-client.on("connection.update", console.log);
+```ts
+client.on("message.received", (message) => {
+  // message.type: text | image | video | sticker | audio | document | poll | buttons | list | ...
+  // message.selectedButtonId vem preenchido quando a pessoa toca num botão ou item de lista
+  console.log(message.pushName, message.type, message.selectedButtonId);
+});
+
+client.on("message.ack", ({ messageId, ack }) => {}); // sent | delivered | read | failed
+client.on("message.edited", ({ messageId, text }) => {});
+client.on("message.deleted", ({ messageId, deletedBy }) => {});
+client.on("poll.vote", ({ selectedOptions }) => {});
+client.on("call.received", ({ from, isVideo, autoRejected }) => {});
+client.on("group.participants", ({ groupId, action, participants }) => {});
+client.on("group.update", ({ id, subject, announce }) => {});
+client.on("presence.update", ({ id, status }) => {});
+client.on("connection.open", () => {});
+client.on("connection.close", ({ reason, willReconnect }) => {});
+client.on("connection.failed", ({ attempts }) => {});
 ```
 
 ---
 
 # Suporte a Mídia
 
-Fluxos de mídia suportados:
-
-* imagens
-* vídeos
-* áudio
-* mensagens de voz
-* figurinhas
-* documentos
-* GIFs
-
-Exemplo:
+Imagens, vídeos, GIFs, figurinhas, áudios, mensagens de voz e documentos. A mídia
+aceita `url`, `path`, `base64` ou `buffer`.
 
 ```ts
-await client.sendImage(chatId, {
-  url: "./image.png",
-  caption: "BerryProtocol",
+await client.sendImage(chatId, { path: "./image.png", caption: "BerryProtocol" });
+await client.sendVideo(chatId, { url: "https://example.com/clip.mp4", caption: "Video" });
+await client.sendVideo(chatId, { path: "./loop.mp4" }, { gifPlayback: true });
+await client.sendSticker(chatId, { path: "./sticker.webp" }); // 512x512 WebP
+await client.sendVoiceNote(chatId, { path: "./note.ogg" }); // OGG/Opus
+await client.sendDocument(chatId, { base64: "JVBERi0...", fileName: "invoice.pdf" });
+```
+
+Números de telefone são aceitos em qualquer lugar que pede um chat (`"5511999999999"` ou
+`"5511999999999@s.whatsapp.net"`). Use `client.checkNumber()` para descobrir o JID exato
+que o WhatsApp usa, o que importa para números brasileiros com ou sem o 9 extra.
+
+---
+
+# Grupos, Chats e Perfil
+
+```ts
+const group = await client.groups.create("Support", ["5511999999999"]);
+await client.groups.addParticipants(group.id, ["5511888888888"]);
+await client.groups.promoteParticipants(group.id, ["5511888888888"]);
+await client.groups.updateSetting(group.id, "announcement"); // só admins enviam
+const link = await client.groups.inviteLink(group.id);
+await client.groups.sendInvite(group.id, ["5511777777777"], "Entre no grupo!");
+
+await client.chats.markRead(chatId);
+await client.chats.archive(chatId);
+await client.chats.block(chatId);
+await client.chats.deleteMessage(chatId, messageId);
+const photo = await client.chats.profilePictureUrl(chatId);
+
+await client.profile.updateName("Berry Bot");
+await client.profile.updateStatus("Online 24/7");
+
+// Histórico local (SQLite), ignora acentos
+const results = client.search.messages({ query: "pedido", chat: chatId });
+```
+
+---
+
+# Proteção Contra Banimento
+
+Todo envio passa por uma fila com limite por minuto, intervalo mínimo por conversa
+e uma variação aleatória. Vem ligada por padrão e pode ser ajustada ou desligada:
+
+```ts
+const client = new BerryProtocol({
+  sessionId: "default",
+  rateLimit: {
+    maxPerMinute: 40,
+    minIntervalPerChatMs: 800,
+    jitterMs: 300,
+    typingSimulation: true, // mostra "digitando…" antes de mensagens de texto
+  },
+  rejectCalls: true, // recusa ligações automaticamente
+  autoReadMessages: false, // marca como lida ao chegar
+  alwaysOnline: false,
 });
 ```
+
+---
+
+# Teste Interativo (Windows)
+
+Envia todos os tipos de mensagem interativa para um número, para você conferir como aparecem:
+
+```bat
+testar-todas-interativas.cmd 11999999999
+```
+
+Escaneie o QR code com o WhatsApp que vai **enviar** e toque nos botões no celular
+que **recebe**: as respostas e os votos aparecem no terminal. Opções: `--novo`
+(QR novo), `--qr-grande` (QR maior), `--pareamento=<número>` (código de 8 dígitos no
+lugar do QR).
 
 ---
 
@@ -339,9 +430,11 @@ src/
 # Scripts Úteis
 
 ```bash
-npm run build
-npm run clean
-npm run prepublishOnly
+npm run build   # compila todos os pacotes
+npm test        # testes
+npm run lint    # ESLint
+npm run check   # lint + build + test
+npm run clean   # apaga os arquivos compilados
 ```
 
 ---

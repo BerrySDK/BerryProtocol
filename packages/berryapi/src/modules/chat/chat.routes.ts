@@ -1,9 +1,9 @@
-import type { FastifyInstance } from "fastify";
 import { createRouteSchema } from "../../docs/schema.js";
 import type { InstanceManager } from "../../managers/InstanceManager.js";
 import { ChatController } from "./chat.controller.js";
 import { ChatService } from "./chat.service.js";
 import {
+  archiveBodySchema,
   base64BodySchema,
   blockStatusBodySchema,
   findContactsBodySchema,
@@ -34,7 +34,7 @@ export const registerChatRoutes = async (app: any, manager: InstanceManager) => 
   post("/chat/checkWhatsApp/:instanceName", "Check if JID looks like a WhatsApp identifier", jidBodySchema, controller.checkWhatsApp);
   post("/chat/markRead/:instanceName", "Mark chat as read", jidBodySchema, controller.markRead);
   post("/chat/markUnread/:instanceName", "Mark chat as unread", jidBodySchema, controller.markUnread);
-  post("/chat/archive/:instanceName", "Archive chat", jidBodySchema, controller.archive);
+  post("/chat/archive/:instanceName", "Archive or unarchive chat", archiveBodySchema, controller.archive);
   app.delete("/chat/deleteMessageForEveryone/:instanceName", {
     schema: createRouteSchema({
       tags: ["Chat"],

@@ -28,6 +28,22 @@ export class MediaManager {
       };
     }
 
+    if (payload.base64) {
+      const match = payload.base64.match(/^data:([^;,]+)?(?:;base64)?,(.*)$/s);
+      const buffer = Buffer.from(match ? match[2] : payload.base64, "base64");
+      if (!buffer.byteLength) {
+        throw new Error("Media payload base64 is empty or invalid.");
+      }
+      return {
+        buffer,
+        metadata: {
+          fileName: payload.fileName,
+          mimetype: payload.mimetype ?? match?.[1],
+          byteLength: buffer.byteLength,
+        },
+      };
+    }
+
     if (payload.path) {
       const buffer = await fs.readFile(payload.path);
       return {
@@ -42,6 +58,9 @@ export class MediaManager {
 
     if (payload.url) {
       const response = await fetch(payload.url);
+      if (!response.ok) {
+        throw new Error(`Failed to download media from ${payload.url}: HTTP ${response.status}`);
+      }
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       return {
@@ -54,11 +73,14 @@ export class MediaManager {
       };
     }
 
-    throw new Error("Media payload requires buffer, path or url.");
+    throw new Error("Media payload requires buffer, base64, path or url.");
   }
 
   async download(url: string): Promise<Buffer> {
     const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
+    }
     return Buffer.from(await response.arrayBuffer());
   }
 

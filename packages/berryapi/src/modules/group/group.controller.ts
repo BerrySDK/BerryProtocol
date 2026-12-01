@@ -14,6 +14,7 @@ import {
   updateSettingBodySchema,
   updateSubjectBodySchema,
   groupInviteBodySchema,
+  acceptInviteBodySchema,
 } from "./group.validators.js";
 import type { GroupService } from "./group.service.js";
 
@@ -79,6 +80,9 @@ export class GroupController {
 
   inviteCode = async (request: FastifyRequest, reply: FastifyReply) =>
     this.runQuery(request, reply, groupJidQuerySchema, "Group invite code fetched successfully.", this.service.inviteCode.bind(this.service));
+
+  acceptInvite = async (request: FastifyRequest, reply: FastifyReply) =>
+    this.runBody(request, reply, acceptInviteBodySchema, "Group invite accepted successfully.", this.service.acceptInvite.bind(this.service));
 
   findByInviteCode = async (request: FastifyRequest, reply: FastifyReply) =>
     this.runQuery(request, reply, inviteCodeQuerySchema, "Group fetched by invite code successfully.", this.service.findByInviteCode.bind(this.service));

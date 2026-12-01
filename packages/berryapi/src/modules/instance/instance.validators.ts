@@ -1,17 +1,7 @@
 import { z } from "zod";
+import { BERRY_API_EVENT_NAMES } from "../../types/index.js";
 
-const eventNameSchema = z.enum([
-  "connection.update",
-  "qrcode.updated",
-  "messages.upsert",
-  "messages.update",
-  "messages.delete",
-  "chats.update",
-  "contacts.update",
-  "groups.update",
-  "presence.update",
-  "send.message",
-]);
+const eventNameSchema = z.enum(BERRY_API_EVENT_NAMES);
 
 export const instanceNameParamsSchema = z.object({
   instanceName: z.string().min(1),

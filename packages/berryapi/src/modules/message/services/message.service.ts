@@ -1,5 +1,5 @@
 import type { InstanceManager } from "../../../managers/InstanceManager.js";
-import { MessageBuilder } from "../builders/MessageBuilder.js";
+import { MessageBuilder, resolveCarouselPaths } from "../builders/MessageBuilder.js";
 
 export class MessageService {
   constructor(
@@ -114,7 +114,7 @@ export class MessageService {
   }
 
   async sendCarousel(instanceName: string, input: Record<string, unknown>) {
-    const payload = this.builder.buildCarousel(input as never);
+    const payload = this.builder.buildCarousel((await resolveCarouselPaths(input as never)) as never);
     return this.manager.sendCarousel(instanceName, String(input.to), payload);
   }
 
@@ -127,7 +127,7 @@ export class MessageService {
 
   async sendAiCarousel(instanceName: string, input: Record<string, unknown>) {
     const payload = this.builder.buildCarousel({
-      ...input,
+      ...(await resolveCarouselPaths(input as never) as Record<string, unknown>),
       ai: true,
     } as never);
     return this.manager.sendCarousel(instanceName, String(input.to), payload);

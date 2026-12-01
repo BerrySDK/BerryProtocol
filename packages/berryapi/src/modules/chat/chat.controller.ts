@@ -3,6 +3,7 @@ import type { ZodTypeAny } from "zod";
 import { successResponse } from "../../utils/response.js";
 import { validateOrThrow } from "../../utils/zod.js";
 import {
+  archiveBodySchema,
   base64BodySchema,
   blockStatusBodySchema,
   findContactsBodySchema,
@@ -44,7 +45,7 @@ export class ChatController {
     this.run(request, reply, jidBodySchema, "Chat marked as unread successfully.", this.service.markUnread.bind(this.service));
 
   archive = async (request: FastifyRequest, reply: FastifyReply) =>
-    this.run(request, reply, jidBodySchema, "Chat archived successfully.", this.service.archive.bind(this.service));
+    this.run(request, reply, archiveBodySchema, "Chat archive state updated successfully.", this.service.archive.bind(this.service));
 
   deleteMessageForEveryone = async (request: FastifyRequest, reply: FastifyReply) =>
     this.run(request, reply, messageKeyBodySchema, "Delete for everyone dispatched successfully.", this.service.deleteMessageForEveryone.bind(this.service));

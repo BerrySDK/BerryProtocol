@@ -1,4 +1,5 @@
-import type { BerryApiEventName, InstanceRecord } from "../../types/index.js";
+import type BerryProtocol from "@berrysdk/core";
+import type { BerryApiEventName, InstanceRecord, InstanceSettings } from "../../types/index.js";
 
 export interface ProviderSendOptions {
   quoted?: unknown;
@@ -43,5 +44,12 @@ export interface WhatsAppProvider {
   editMessage(to: string, messageId: string, text: string): Promise<unknown>;
   sendRaw(to: string, content: Record<string, unknown>, options?: ProviderSendOptions): Promise<unknown>;
   fetchGroups(): Promise<unknown[]>;
+  readonly groups: BerryProtocol["groups"];
+  readonly chats: BerryProtocol["chats"];
+  readonly profile: BerryProtocol["profile"];
+  readonly search: BerryProtocol["search"];
+  checkNumber(phoneOrJid: string): Promise<{ exists: boolean; jid?: string }>;
+  /** Applies rejectCall / readMessages / alwaysOnline immediately. */
+  applySettings(settings: Partial<InstanceSettings>): Promise<void>;
   onEvent(listener: (event: ProviderEventPayload) => void): void;
 }

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instancesTable, type InstanceRow } from "../database/schema.js";
 import type { BerryApiEventName, InstanceRecord, InstanceSettings, WebhookConfig } from "../types/index.js";
@@ -297,7 +297,15 @@ export class InstanceManager {
       })
       .where(eq(instancesTable.name, instanceName));
 
+    // Apply behaviour flags to a running instance right away.
+    await this.providers.get(instanceName)?.applySettings(settings);
+
     return this.getInstance(instanceName);
+  }
+
+  /** Returns the provider of an instance (created lazily). */
+  async getProvider(instanceName: string): Promise<WhatsAppProvider> {
+    return this.ensureProvider(await this.getInstance(instanceName));
   }
 
   async getSettings(instanceName: string): Promise<InstanceSettings> {

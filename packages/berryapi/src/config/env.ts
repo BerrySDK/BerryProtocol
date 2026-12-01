@@ -17,6 +17,8 @@ const envSchema = z.object({
   BERRY_AUTH_FOLDER: z.string().default(".berry-sessions"),
   BERRY_WEBHOOK_TIMEOUT_MS: z.coerce.number().default(5000),
   BERRY_WS_PATH: z.string().default("/ws"),
+  /** Only files inside this folder can be sent/read through the "path" field. */
+  BERRY_MEDIA_DIR: z.string().default("./media"),
 }).superRefine((value, ctx) => {
   if (value.NODE_ENV !== "production") {
     return;

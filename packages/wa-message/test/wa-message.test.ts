@@ -8,6 +8,8 @@ import {
   carouselPayloadToMessageContent,
   interactiveNativeFlowAdditionalNodes,
   listToInteractiveMessageContent,
+  extractMessageEdit,
+  extractMessageRevoke,
   messageTimestampToIso,
   normalizeIncomingMessage,
   normalizeMessageText,
@@ -180,6 +182,71 @@ describe("incoming normalization", () => {
       null,
     );
     assert.equal(normalizeIncomingMessage(incoming(null as never)), null);
+  });
+});
+
+describe("new incoming types", () => {
+  it("parses video, sticker and voice notes", () => {
+    const video = normalizeIncomingMessage(incoming({ videoMessage: { mimetype: "video/mp4", caption: "olha", seconds: 12 } }));
+    assert.equal(video?.type, "video");
+    assert.equal((video as { media: { seconds: number } }).media.seconds, 12);
+
+    const sticker = normalizeIncomingMessage(incoming({ stickerMessage: { mimetype: "image/webp", isAnimated: true } }));
+    assert.equal(sticker?.type, "sticker");
+
+    const voice = normalizeIncomingMessage(incoming({ audioMessage: { mimetype: "audio/ogg", ptt: true } }));
+    assert.equal((voice as { media: { ptt: boolean } }).media.ptt, true);
+  });
+
+  it("parses polls of any version", () => {
+    for (const field of ["pollCreationMessage", "pollCreationMessageV2", "pollCreationMessageV3"] as const) {
+      const poll = normalizeIncomingMessage(
+        incoming({ [field]: { name: "Qual?", options: [{ optionName: "A" }, { optionName: "B" }], selectableOptionsCount: 1 } }),
+      );
+      assert.equal(poll?.type, "poll");
+      assert.deepEqual((poll as { poll: unknown }).poll, { name: "Qual?", options: ["A", "B"], selectableCount: 1 });
+    }
+  });
+
+  it("exposes pushName, group flag, reply and mentions", () => {
+    const message = normalizeIncomingMessage(
+      incoming(
+        {
+          extendedTextMessage: {
+            text: "@fulano oi",
+            contextInfo: { stanzaId: "QUOTED", mentionedJid: ["5511888888888@s.whatsapp.net"] },
+          },
+        },
+        {
+          key: { id: "G1", remoteJid: "123@g.us", participant: "5511777777777@s.whatsapp.net", fromMe: false },
+          pushName: "Ana",
+        },
+      ),
+    );
+    assert.equal(message?.isGroup, true);
+    assert.equal(message?.pushName, "Ana");
+    assert.equal(message?.from, "5511777777777@s.whatsapp.net");
+    assert.equal(message?.quotedMessageId, "QUOTED");
+    assert.deepEqual(message?.mentions, ["5511888888888@s.whatsapp.net"]);
+  });
+
+  it("detects edits and revokes", () => {
+    const edit = extractMessageEdit(
+      incoming({
+        protocolMessage: {
+          type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+          key: { id: "X" },
+          editedMessage: { extendedTextMessage: { text: "corrigido" } },
+        },
+      }),
+    );
+    assert.deepEqual(edit, { messageId: "X", text: "corrigido" });
+
+    const revoke = extractMessageRevoke(
+      incoming({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.REVOKE, key: { id: "Y" } } }),
+    );
+    assert.deepEqual(revoke, { messageId: "Y" });
+    assert.equal(extractMessageRevoke(incoming({ conversation: "oi" })), null);
   });
 });
 

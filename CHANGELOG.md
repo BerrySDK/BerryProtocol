@@ -4,6 +4,35 @@ All notable changes to this public repository will be documented here.
 
 ## Unreleased
 
+### Added (messaging)
+
+- new events: `call.received`, `group.participants`, `group.update`, `message.edited`, `message.deleted` and `poll.vote` (votes are decrypted and mapped back to option names)
+- incoming `video`, `sticker` and `poll` message types; incoming messages now carry `pushName`, `fromMe`, `isGroup`, `quotedMessageId` and `mentions`
+- `sendVideo` (with `gifPlayback`), `sendSticker`, `sendVoiceNote`, `sendPoll`, `sendCopyButton` and `sendUrlButton`
+- `client.groups` (create, members, admins, settings, disappearing messages, invite links/cards, join requests, leave), `client.chats` (read/unread, archive, pin, mute, block, delete, profile picture) and `client.profile`
+- `client.search` over the local SQLite history (contacts, chats, messages, statuses), accent-insensitive
+- `client.checkNumber()` returns the JID WhatsApp really uses for a phone number; phone numbers are accepted wherever a chat id is expected
+- options `rejectCalls`, `autoReadMessages`, `alwaysOnline`, toggleable at runtime with `client.setBehavior()`
+- anti-ban pacing queue (`rateLimit`): per-minute budget, per-chat gap, jitter and optional "typing…" simulation, on by default
+- media can be given as `base64`; downloads now fail on HTTP errors instead of sending an error page as media
+- `testar-todas-interativas.cmd`: QR login + every interactive message type sent to a test number, with replies and poll votes printed live
+
+### Added (BerryAPI)
+
+- all 25 routes that answered `501 Not Implemented` now work: groups, chats, profile and search
+- new route `POST /group/acceptInvite/:instanceName`; `/group/sendInvite` now takes the `numbers` that receive the invite
+- instance settings `rejectCall`, `readMessages` and `alwaysOnline` are applied (immediately, without restart)
+- new webhook events: `messages.edited`, `poll.vote`, `call.received`, `group.participants.update`
+
+### Security
+
+- the `path` media field of BerryAPI is restricted to `BERRY_MEDIA_DIR` (default `./media`); it used to read any file on the server, including `.env`
+
+### Tooling
+
+- ESLint 10 with typescript-eslint (`npm run lint`), run in CI
+
+
 ### Fixed
 
 - fixed WhatsApp `single_select` lists being relayed without the required native-flow metadata
