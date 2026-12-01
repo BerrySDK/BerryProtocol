@@ -1,4 +1,3 @@
-import type { FastifyInstance } from "fastify";
 import { createRouteSchema } from "../../docs/schema.js";
 import type { InstanceManager } from "../../managers/InstanceManager.js";
 import { SettingsController } from "./settings.controller.js";

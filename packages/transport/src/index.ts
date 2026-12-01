@@ -8,6 +8,8 @@
 export {
   default,
   DisconnectReason,
+  decryptPollVote,
+  jidNormalizedUser,
   downloadMediaMessage,
   fetchLatestBaileysVersion as fetchLatestBerryWebVersion,
   fetchLatestBaileysVersion,
@@ -21,6 +23,9 @@ export {
 
 export type {
   AnyMessageContent,
+  GroupMetadata,
+  ParticipantAction,
+  WACallEvent,
   BinaryNode,
   WAMessage,
   WASocket,

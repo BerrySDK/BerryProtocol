@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { resolveMediaPath } from "../../../utils/media-input.js";
 import type { ProviderSendOptions } from "../../../providers/whatsapp/WhatsAppProvider.js";
 import type { CommonMessageInput, MediaLikeInput } from "../types/index.js";
 
@@ -16,7 +17,7 @@ const mediaToTransportValue = async (input: MediaLikeInput): Promise<Buffer | { 
   }
 
   if (input.path) {
-    return readFile(input.path);
+    return readFile(await resolveMediaPath(input.path));
   }
 
   if (input.url) {
@@ -24,6 +25,20 @@ const mediaToTransportValue = async (input: MediaLikeInput): Promise<Buffer | { 
   }
 
   throw new Error("A media payload needs url, path or base64.");
+};
+
+/** Validates every carousel card path and swaps it for its resolved location. */
+export const resolveCarouselPaths = async <T extends { cards?: Array<{ image?: { path?: string }; video?: { path?: string } }> }>(
+  input: T,
+): Promise<T> => {
+  for (const card of input.cards ?? []) {
+    for (const media of [card.image, card.video]) {
+      if (media?.path) {
+        media.path = await resolveMediaPath(media.path);
+      }
+    }
+  }
+  return input;
 };
 
 export class MessageBuilder {

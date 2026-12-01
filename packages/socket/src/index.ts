@@ -5,16 +5,22 @@
  * @license Apache-2.0
  * @author Lipe Devv and Berry Protocol
  */
+import { createHash } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import makeWASocket, {
   type AnyMessageContent,
   type BinaryNode,
   DisconnectReason,
+  decryptPollVote,
   downloadMediaMessage,
   fetchLatestBerryWebVersion,
   generateWAMessageFromContent,
+  type GroupMetadata,
+  jidNormalizedUser,
   makeCacheableSignalKeyStore,
+  normalizeMessageContent,
+  type ParticipantAction,
   prepareWAMessageMedia,
   proto,
   useMultiFileAuthState,
@@ -26,6 +32,7 @@ import {
   type BerryAuthOptions,
   type BerryEventBus,
   type ButtonsPayload,
+  type CallRecord,
   type CarouselCard,
   type CarouselMessagePayload,
   type ChatRecord,
@@ -44,6 +51,9 @@ import {
   buttonsPayloadToNativeFlowInteractiveContent,
   carouselButtonToNativeFlowButton,
   carouselPayloadToMessageContent,
+  extractMessageEdit,
+  extractMessageRevoke,
+  extractPollPayload,
   interactivePayloadToMessageContent,
   interactiveNativeFlowAdditionalNodes,
   listToInteractiveMessageContent,
@@ -115,7 +125,26 @@ export interface SocketOptions {
    * Defaults to the bundled WhatsApp Web transport.
    */
   makeSocket?: typeof makeWASocket;
+  /** Automatically reject incoming voice/video calls. Default: false. */
+  rejectCalls?: boolean;
+  /** Mark incoming messages as read (blue ticks) as soon as they arrive. Default: false. */
+  autoReadMessages?: boolean;
+  /** Show this session as "online" while connected. Default: false. */
+  alwaysOnline?: boolean;
 }
+
+export interface GroupParticipantResult {
+  jid: string;
+  status: string;
+}
+
+export type ChatModification =
+  | { action: "archive"; archived: boolean }
+  | { action: "pin"; pinned: boolean }
+  | { action: "mute"; mutedUntil: number | null }
+  | { action: "markRead"; read: boolean }
+  | { action: "delete" }
+  | { action: "clear" };
 
 type WAVersion = [number, number, number];
 type SocketEventEmitter = WASocket["ev"];
@@ -162,8 +191,21 @@ const debugJsonReplacer = (_key: string, value: unknown) => {
 
 const normalizePhoneNumber = (value: string): string => value.replace(/\D/g, "");
 
+/**
+ * Accepts a JID or a bare phone number ("+55 (11) 99999-9999") and returns a JID.
+ */
+export const toWhatsAppJid = (value: string): string => {
+  const trimmed = value.trim();
+  if (trimmed.includes("@")) {
+    return trimmed;
+  }
+
+  const digits = trimmed.replace(/\D/g, "");
+  return digits.length >= 8 ? `${digits}@s.whatsapp.net` : trimmed;
+};
+
 const assertTransportJid = (jid: string): string => {
-  const normalized = jid.trim();
+  const normalized = toWhatsAppJid(jid);
   if (!normalized || !normalized.includes("@")) {
     throw new Error(
       `Invalid WhatsApp JID "${jid}". BerryProtocol expected something like "5511999999999@s.whatsapp.net".`,
@@ -171,6 +213,13 @@ const assertTransportJid = (jid: string): string => {
   }
 
   return normalized;
+};
+
+/** Accepts "AbCd123", "https://chat.whatsapp.com/AbCd123" etc. */
+const extractInviteCode = (value: string): string => {
+  const trimmed = value.trim();
+  const match = trimmed.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]+)/);
+  return match ? match[1] : trimmed;
 };
 
 const isPrivateChatJid = (jid: string): boolean =>
@@ -243,6 +292,15 @@ export class BerrySocket {
     flushAll: () => this.retryCounterCache.clear(),
   };
   private readonly sentMessages: BoundedCache<proto.IMessage>;
+  /** Last message seen per chat; WhatsApp wants it for archive/read sync patches. */
+  private readonly lastMessageByChat = new BoundedCache<{
+    key: WAMessage["key"];
+    messageTimestamp: WAMessage["messageTimestamp"];
+  }>({ maxEntries: 5_000 });
+  private readonly receivedPolls = new BoundedCache<proto.IMessage>({
+    maxEntries: 500,
+    ttlMs: DEFAULT_MESSAGE_CACHE_TTL_MS * 7,
+  });
 
   constructor(
     private readonly options: SocketOptions,
@@ -345,6 +403,22 @@ export class BerrySocket {
     } finally {
       await this.disconnect("logout");
       await this.clearAuthState();
+    }
+  }
+
+  /** Changes runtime behaviour flags without reconnecting. */
+  async setBehavior(behavior: Pick<SocketOptions, "rejectCalls" | "autoReadMessages" | "alwaysOnline">): Promise<void> {
+    if (behavior.rejectCalls !== undefined) {
+      this.options.rejectCalls = behavior.rejectCalls;
+    }
+    if (behavior.autoReadMessages !== undefined) {
+      this.options.autoReadMessages = behavior.autoReadMessages;
+    }
+    if (behavior.alwaysOnline !== undefined && behavior.alwaysOnline !== this.options.alwaysOnline) {
+      this.options.alwaysOnline = behavior.alwaysOnline;
+      if (this.isConnected()) {
+        await this.sock!.sendPresenceUpdate(behavior.alwaysOnline ? "available" : "unavailable");
+      }
     }
   }
 
@@ -501,6 +575,188 @@ export class BerrySocket {
     );
   }
 
+  // ---------------------------------------------------------------- groups
+
+  async groupMetadata(jid: string): Promise<GroupMetadata> {
+    return this.requireSocket().groupMetadata(assertTransportJid(jid));
+  }
+
+  async groupCreate(subject: string, participants: string[]): Promise<GroupMetadata> {
+    return this.requireSocket().groupCreate(subject, participants.map(assertTransportJid));
+  }
+
+  async groupUpdateSubject(jid: string, subject: string): Promise<void> {
+    await this.requireSocket().groupUpdateSubject(assertTransportJid(jid), subject);
+  }
+
+  async groupUpdateDescription(jid: string, description?: string): Promise<void> {
+    await this.requireSocket().groupUpdateDescription(assertTransportJid(jid), description);
+  }
+
+  async groupUpdatePicture(jid: string, image: Buffer): Promise<void> {
+    await this.requireSocket().updateProfilePicture(assertTransportJid(jid), image);
+  }
+
+  async groupParticipantsUpdate(
+    jid: string,
+    participants: string[],
+    action: Exclude<ParticipantAction, "modify">,
+  ): Promise<GroupParticipantResult[]> {
+    const result = await this.requireSocket().groupParticipantsUpdate(
+      assertTransportJid(jid),
+      participants.map(assertTransportJid),
+      action,
+    );
+    return result.map((item) => ({ jid: item.jid ?? "", status: String(item.status ?? "") }));
+  }
+
+  /** Approves or rejects pending join requests (groups with admin approval). */
+  async groupRequestParticipantsUpdate(
+    jid: string,
+    participants: string[],
+    action: "approve" | "reject",
+  ): Promise<GroupParticipantResult[]> {
+    const result = await this.requireSocket().groupRequestParticipantsUpdate(
+      assertTransportJid(jid),
+      participants.map(assertTransportJid),
+      action,
+    );
+    return result.map((item) => ({ jid: item.jid ?? "", status: String(item.status ?? "") }));
+  }
+
+  async groupSettingUpdate(
+    jid: string,
+    setting: "announcement" | "not_announcement" | "locked" | "unlocked",
+  ): Promise<void> {
+    await this.requireSocket().groupSettingUpdate(assertTransportJid(jid), setting);
+  }
+
+  async groupToggleEphemeral(jid: string, expirationSeconds: number): Promise<void> {
+    await this.requireSocket().groupToggleEphemeral(assertTransportJid(jid), expirationSeconds);
+  }
+
+  async groupInviteCode(jid: string): Promise<string | undefined> {
+    return this.requireSocket().groupInviteCode(assertTransportJid(jid));
+  }
+
+  async groupRevokeInvite(jid: string): Promise<string | undefined> {
+    return this.requireSocket().groupRevokeInvite(assertTransportJid(jid));
+  }
+
+  async groupGetInviteInfo(code: string): Promise<GroupMetadata> {
+    return this.requireSocket().groupGetInviteInfo(extractInviteCode(code));
+  }
+
+  async groupAcceptInvite(code: string): Promise<string | undefined> {
+    return this.requireSocket().groupAcceptInvite(extractInviteCode(code));
+  }
+
+  async groupLeave(jid: string): Promise<void> {
+    await this.requireSocket().groupLeave(assertTransportJid(jid));
+  }
+
+  // ----------------------------------------------------------------- chats
+
+  /** Marks the given messages as read (blue ticks). */
+  async readMessages(keys: Array<{ remoteJid: string; id: string; participant?: string; fromMe?: boolean }>): Promise<void> {
+    await this.requireSocket().readMessages(
+      keys.map((key) => ({ ...key, remoteJid: assertTransportJid(key.remoteJid), fromMe: key.fromMe ?? false })),
+    );
+  }
+
+  async modifyChat(jid: string, modification: ChatModification): Promise<void> {
+    const sock = this.requireSocket();
+    const chatJid = assertTransportJid(jid);
+    const last = this.lastMessageByChat.get(jidNormalizedUser(chatJid));
+    const lastMessages = (last ? [last] : []) as never[];
+
+    switch (modification.action) {
+      case "archive":
+        await sock.chatModify({ archive: modification.archived, lastMessages } as never, chatJid);
+        return;
+      case "pin":
+        await sock.chatModify({ pin: modification.pinned } as never, chatJid);
+        return;
+      case "mute":
+        await sock.chatModify({ mute: modification.mutedUntil } as never, chatJid);
+        return;
+      case "markRead":
+        await sock.chatModify({ markRead: modification.read, lastMessages } as never, chatJid);
+        return;
+      case "delete":
+        await sock.chatModify({ delete: true, lastMessages } as never, chatJid);
+        return;
+      case "clear":
+        await sock.chatModify({ clear: true, lastMessages } as never, chatJid);
+        return;
+    }
+  }
+
+  async updateBlockStatus(jid: string, action: "block" | "unblock"): Promise<void> {
+    await this.requireSocket().updateBlockStatus(assertTransportJid(jid), action);
+  }
+
+  async profilePictureUrl(jid: string, type: "preview" | "image" = "image"): Promise<string | undefined> {
+    try {
+      return await this.requireSocket().profilePictureUrl(assertTransportJid(jid), type);
+    } catch (error) {
+      // WhatsApp answers 404/401 when there is no picture or it is private.
+      const status = getDisconnectStatusCode(error);
+      if (status === 401 || status === 404 || /item-not-found|not-authorized/i.test(String((error as Error).message))) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Checks which numbers have WhatsApp and returns the JID WhatsApp actually
+   * uses (important for Brazilian numbers with/without the extra 9 digit).
+   */
+  async checkNumbers(numbers: string[]): Promise<Array<{ input: string; exists: boolean; jid?: string }>> {
+    const sock = this.requireSocket();
+    const results = await Promise.all(
+      numbers.map(async (input) => {
+        if (input.includes("@g.us") || input.includes("@newsletter")) {
+          return { input, exists: true, jid: input };
+        }
+
+        const digits = toWhatsAppJid(input).split("@")[0].replace(/\D/g, "");
+        const [match] = (await sock.onWhatsApp(digits)) ?? [];
+        return match?.exists
+          ? { input, exists: true, jid: String(match.jid) }
+          : { input, exists: false };
+      }),
+    );
+    return results;
+  }
+
+  // --------------------------------------------------------------- profile
+
+  async updateProfileName(name: string): Promise<void> {
+    await this.requireSocket().updateProfileName(name);
+  }
+
+  async updateProfileStatus(status: string): Promise<void> {
+    await this.requireSocket().updateProfileStatus(status);
+  }
+
+  async updateProfilePicture(image: Buffer): Promise<void> {
+    const sock = this.requireSocketUser();
+    await sock.updateProfilePicture(jidNormalizedUser(sock.user!.id), image);
+  }
+
+  async removeProfilePicture(): Promise<void> {
+    const sock = this.requireSocketUser();
+    await sock.removeProfilePicture(jidNormalizedUser(sock.user!.id));
+  }
+
+  /** Own account JID (without device suffix), when connected. */
+  getOwnJid(): string | undefined {
+    const id = this.sock?.user?.id;
+    return id ? jidNormalizedUser(id) : undefined;
+  }
+
   async downloadMedia(message: WAMessage): Promise<Buffer> {
     const data = await downloadMediaMessage(
       message,
@@ -546,6 +802,14 @@ export class BerrySocket {
 
     this.rememberSentMessage(fullMessage);
     return fullMessage;
+  }
+
+  private requireSocket(): WASocket {
+    if (!this.sock) {
+      throw new Error("Socket is not connected.");
+    }
+
+    return this.sock;
   }
 
   private requireSocketUser(): WASocket {
@@ -883,7 +1147,7 @@ export class BerrySocket {
           },
           printQRInTerminal: false,
           syncFullHistory: this.options.syncFullHistory ?? false,
-          markOnlineOnConnect: false,
+          markOnlineOnConnect: this.options.alwaysOnline ?? false,
           emitOwnEvents: true,
           msgRetryCounterCache: this.msgRetryCounterCache,
           getMessage: async (key) => (key.id ? this.getSentMessage(key.id) : undefined),
@@ -1063,14 +1327,87 @@ export class BerrySocket {
   private bindMessageEvents(bind: SocketEventEmitter["on"]): void {
     bind("messages.upsert", ({ messages, type }) => {
       for (const message of messages) {
-        if (message.key.fromMe || type !== "notify") {
+        this.rememberPollCreation(message);
+        if (message.key.remoteJid && message.key.id && message.messageTimestamp) {
+          this.lastMessageByChat.set(jidNormalizedUser(message.key.remoteJid), {
+            key: message.key,
+            messageTimestamp: message.messageTimestamp,
+          });
+        }
+
+        if (type !== "notify") {
+          continue;
+        }
+
+        if (this.emitProtocolEvents(message)) {
+          continue;
+        }
+
+        if (message.key.fromMe) {
           continue;
         }
 
         const normalized = normalizeIncomingMessage(message);
         if (normalized) {
           this.bus.emit("message.received", normalized);
+          if (this.options.autoReadMessages) {
+            void this.sock?.readMessages([message.key]).catch((error: unknown) => {
+              this.logger.debug({ err: error }, "failed to auto-read message");
+            });
+          }
         }
+      }
+    });
+
+    bind("call", (calls) => {
+      for (const call of calls) {
+        const record: CallRecord = {
+          id: call.id,
+          from: call.from,
+          chatId: call.chatId,
+          isVideo: Boolean(call.isVideo),
+          isGroup: Boolean(call.isGroup),
+          groupJid: call.groupJid,
+          status: call.status as CallRecord["status"],
+          date: (call.date instanceof Date ? call.date : new Date()).toISOString(),
+        };
+
+        if (this.options.rejectCalls && call.status === "offer" && !call.offline) {
+          record.autoRejected = true;
+          void this.sock?.rejectCall(call.id, call.from).catch((error: unknown) => {
+            this.logger.warn({ err: error, callId: call.id }, "failed to reject call");
+          });
+        }
+
+        this.bus.emit("call.received", record);
+      }
+    });
+
+    bind("group-participants.update", (update) => {
+      this.bus.emit("group.participants", {
+        groupId: update.id,
+        author: update.author || undefined,
+        action: update.action as ParticipantAction,
+        participants: update.participants.map((participant) =>
+          typeof participant === "string" ? participant : String((participant as { id?: string }).id ?? ""),
+        ),
+      });
+    });
+
+    bind("groups.update", (updates) => {
+      for (const update of updates) {
+        if (!update.id) {
+          continue;
+        }
+
+        this.bus.emit("group.update", {
+          id: update.id,
+          subject: update.subject ?? undefined,
+          description: update.desc ?? undefined,
+          announce: update.announce ?? undefined,
+          restrict: update.restrict ?? undefined,
+          ephemeralDuration: update.ephemeralDuration ?? undefined,
+        });
       }
     });
 
@@ -1160,6 +1497,128 @@ export class BerrySocket {
       this.bus.emit("sync.history", payload);
       this.bus.emit("sync.messages", incomingMessages);
     });
+  }
+
+  /**
+   * Emits message.edited / message.deleted / poll.vote for protocol-level
+   * messages. Returns true when the message was fully handled.
+   */
+  private emitProtocolEvents(message: WAMessage): boolean {
+    const remoteJid = message.key.remoteJid ?? "";
+
+    const edit = extractMessageEdit(message);
+    if (edit) {
+      this.bus.emit("message.edited", {
+        messageId: edit.messageId,
+        remoteJid,
+        from: message.key.participant ?? remoteJid,
+        text: edit.text,
+        editedAt: new Date().toISOString(),
+      });
+      return true;
+    }
+
+    const revoke = extractMessageRevoke(message);
+    if (revoke) {
+      this.bus.emit("message.deleted", {
+        messageId: revoke.messageId,
+        remoteJid,
+        deletedBy: message.key.participant ?? remoteJid,
+        fromMe: Boolean(message.key.fromMe),
+      });
+      return true;
+    }
+
+    const pollUpdate = normalizeMessageContent(message.message)?.pollUpdateMessage;
+    if (pollUpdate) {
+      void this.emitPollVote(message, pollUpdate);
+      return true;
+    }
+
+    return false;
+  }
+
+  /** Keeps incoming poll definitions so their (encrypted) votes can be decoded. */
+  private rememberPollCreation(message: WAMessage): void {
+    const content = normalizeMessageContent(message.message);
+    if (!content || !message.key.id || !extractPollPayload(content)) {
+      return;
+    }
+
+    if (!message.key.fromMe && message.message) {
+      this.receivedPolls.set(message.key.id, message.message);
+    }
+  }
+
+  private ownJids(): string[] {
+    const user = this.sock?.user as { id?: string; lid?: string } | undefined;
+    return [user?.id, user?.lid]
+      .filter((jid): jid is string => Boolean(jid))
+      .map((jid) => jidNormalizedUser(jid));
+  }
+
+  private async emitPollVote(
+    message: WAMessage,
+    pollUpdate: proto.Message.IPollUpdateMessage,
+  ): Promise<void> {
+    const creationKey = pollUpdate.pollCreationMessageKey;
+    const vote = pollUpdate.vote;
+    if (!creationKey?.id || !vote?.encPayload || !vote.encIv) {
+      return;
+    }
+
+    const pollMessage =
+      (await this.getSentMessage(creationKey.id)) ?? this.receivedPolls.get(creationKey.id);
+    const pollContent = normalizeMessageContent(pollMessage);
+    const poll = pollContent ? extractPollPayload(pollContent) : null;
+    const pollEncKey =
+      pollMessage?.messageContextInfo?.messageSecret ?? pollContent?.messageContextInfo?.messageSecret;
+    if (!poll || !pollEncKey) {
+      this.logger.debug({ pollId: creationKey.id }, "poll vote for unknown poll ignored");
+      return;
+    }
+
+    const keyAlt = message.key as { participantAlt?: string; remoteJidAlt?: string };
+    const creationAlt = creationKey as { participantAlt?: string; remoteJidAlt?: string };
+    const voterCandidates = message.key.fromMe
+      ? this.ownJids()
+      : [message.key.participant ?? message.key.remoteJid, keyAlt.participantAlt ?? keyAlt.remoteJidAlt];
+    const creatorCandidates = creationKey.fromMe
+      ? this.ownJids()
+      : [creationKey.participant ?? creationKey.remoteJid, creationAlt.participantAlt ?? creationAlt.remoteJidAlt];
+
+    const uniq = (values: Array<string | null | undefined>) =>
+      [...new Set(values.filter((value): value is string => Boolean(value)).map((jid) => jidNormalizedUser(jid)))];
+
+    for (const voterJid of uniq(voterCandidates)) {
+      for (const pollCreatorJid of uniq(creatorCandidates)) {
+        try {
+          const decrypted = decryptPollVote(
+            { encPayload: vote.encPayload, encIv: vote.encIv },
+            { pollEncKey, pollCreatorJid, pollMsgId: creationKey.id, voterJid },
+          );
+          const hashes = new Set(
+            (decrypted.selectedOptions ?? []).map((hash) => Buffer.from(hash).toString("hex")),
+          );
+          const selectedOptions = poll.options.filter((option) =>
+            hashes.has(createHash("sha256").update(option).digest("hex")),
+          );
+
+          this.bus.emit("poll.vote", {
+            pollMessageId: creationKey.id,
+            remoteJid: creationKey.remoteJid ?? message.key.remoteJid ?? "",
+            voter: voterJid,
+            selectedOptions,
+            votedAt: new Date().toISOString(),
+          });
+          return;
+        } catch {
+          // Wrong jid combination; try the next one.
+        }
+      }
+    }
+
+    this.logger.warn({ pollId: creationKey.id }, "failed to decrypt poll vote");
   }
 
   private resolveSessionDir(): string {

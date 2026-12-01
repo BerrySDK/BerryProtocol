@@ -12,6 +12,7 @@ packages/*/.tsbuildinfo
 .vscode
 berryprotocol.db
 berrysdk.db
+berry-teste.db
 berryapi.sqlite
 packages/berryapi/*.sqlite
 _reference_baileys2

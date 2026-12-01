@@ -31,7 +31,8 @@
         "prepare:publish": "npm run clean && npm run build",
         "pack:check": "npm pack --workspaces --json",
         "test": "node --import tsx --test packages/*/test/*.test.ts",
-        "check": "npm run build && npm test",
+        "lint": "eslint .",
+        "check": "npm run lint && npm run build && npm test",
         "dev": "npm run dev --workspace berryapi",
         "start": "npm run start --workspace berryapi",
         "dev:gateway": "npm run build && node packages/gateway/dist/index.js",
@@ -42,13 +43,16 @@
         "start:cli": "node packages/cli/dist/index.js"
     },
     "devDependencies": {
+        "@eslint/js": "^10.0.1",
         "@types/better-sqlite3": "^7.6.13",
         "@types/express": "^5.0.1",
         "@types/node": "^22.15.3",
         "@types/qrcode-terminal": "^0.12.2",
         "@types/ws": "^8.18.1",
+        "eslint": "^10.16.0",
         "rimraf": "^6.0.1",
         "tsx": "^4.19.4",
-        "typescript": "^5.8.3"
+        "typescript": "^5.8.3",
+        "typescript-eslint": "^8.74.0"
     }
 }

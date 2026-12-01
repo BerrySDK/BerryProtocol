@@ -1,9 +1,9 @@
-import type { FastifyInstance } from "fastify";
 import { createRouteSchema } from "../../docs/schema.js";
 import type { InstanceManager } from "../../managers/InstanceManager.js";
 import { GroupController } from "./group.controller.js";
 import { GroupService } from "./group.service.js";
 import {
+  acceptInviteBodySchema,
   createGroupBodySchema,
   groupInviteBodySchema,
   groupJidQuerySchema,
@@ -56,6 +56,7 @@ export const registerGroupRoutes = async (app: any, manager: InstanceManager) =>
   post("/group/revokeInviteCode/:instanceName", "Revoke group invite code", groupJidQuerySchema, controller.revokeInviteCode);
   post("/group/sendInvite/:instanceName", "Send group invite", groupInviteBodySchema, controller.sendInvite);
   get("/group/findByInviteCode/:instanceName", "Find group by invite code", inviteCodeQuerySchema, controller.findByInviteCode);
+  post("/group/acceptInvite/:instanceName", "Join a group with an invite code or link", acceptInviteBodySchema, controller.acceptInvite);
   get("/group/findByJid/:instanceName", "Find group by JID", groupJidQuerySchema, controller.findByJid);
   get("/group/fetchAll/:instanceName", "Fetch all groups", undefined, controller.fetchAll);
   get("/group/members/:instanceName", "Fetch group members", groupJidQuerySchema, controller.members);

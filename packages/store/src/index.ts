@@ -15,11 +15,27 @@ import {
   MessageAck,
 } from "@berrysdk/events";
 
+export interface SearchOptions {
+  /** Free text, matched case-insensitively. Empty = everything. */
+  query?: string;
+  /** Max results (1-500). Default 50. */
+  limit?: number;
+}
+
+const clampLimit = (limit?: number): number =>
+  Math.min(500, Math.max(1, Math.floor(Number.isFinite(limit) ? Number(limit) : 50)));
+
 export class SQLiteStore {
   readonly db: Database.Database;
 
   constructor(path = process.env.BERRY_SQLITE_PATH ?? "berrysdk.db") {
     this.db = new Database(path);
+    // Unicode-aware, accent-insensitive normalisation for search ("JOÃO" ~ "joao").
+    this.db.function("berry_norm", { deterministic: true }, (value: unknown) =>
+      value === null || value === undefined
+        ? ""
+        : String(value).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase(),
+    );
     this.migrate();
   }
 
@@ -78,6 +94,88 @@ export class SQLiteStore {
       CREATE INDEX IF NOT EXISTS outgoing_messages_created_at
         ON outgoing_messages(session_id, created_at);
     `);
+  }
+
+  /** Case-insensitive search over stored contacts (id, name, push name). */
+  searchContacts(sessionId: string, options: SearchOptions = {}): ContactRecord[] {
+    return this.searchJson<ContactRecord>(
+      "contacts",
+      sessionId,
+      ["$.id", "$.name", "$.pushName", "$.shortName"],
+      options,
+      "json_extract(payload, '$.name') IS NULL, json_extract(payload, '$.name')",
+    );
+  }
+
+  /** Case-insensitive search over stored chats (id, name). */
+  searchChats(sessionId: string, options: SearchOptions = {}): ChatRecord[] {
+    return this.searchJson<ChatRecord>(
+      "chats",
+      sessionId,
+      ["$.id", "$.name"],
+      options,
+      "json_extract(payload, '$.lastMessageAt') DESC",
+    );
+  }
+
+  /**
+   * Searches stored messages by text/caption/sender. Newest first.
+   * Pass `remoteJid` to limit to one chat ("status@broadcast" for statuses).
+   */
+  searchMessages(
+    sessionId: string,
+    options: SearchOptions & { remoteJid?: string; excludeStatus?: boolean } = {},
+  ): IncomingMessage[] {
+    const where = ["session_id = @session_id"];
+    const params: Record<string, unknown> = { session_id: sessionId, limit: clampLimit(options.limit) };
+
+    if (options.remoteJid) {
+      where.push("remote_jid = @remote_jid");
+      params.remote_jid = options.remoteJid;
+    } else if (options.excludeStatus) {
+      where.push("remote_jid <> 'status@broadcast'");
+    }
+
+    if (options.query?.trim()) {
+      where.push(`instr(berry_norm(
+        coalesce(json_extract(payload, '$.text'), '') || ' ' ||
+        coalesce(json_extract(payload, '$.media.caption'), '') || ' ' ||
+        coalesce(json_extract(payload, '$.pushName'), '') || ' ' ||
+        coalesce(json_extract(payload, '$.from'), '')
+      ), berry_norm(@query)) > 0`);
+      params.query = options.query.trim();
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT payload FROM messages WHERE ${where.join(" AND ")}
+         ORDER BY json_extract(payload, '$.timestamp') DESC LIMIT @limit`,
+      )
+      .all(params) as Array<{ payload: string }>;
+    return rows.map((row) => JSON.parse(row.payload) as IncomingMessage);
+  }
+
+  private searchJson<T>(
+    table: "contacts" | "chats",
+    sessionId: string,
+    fields: string[],
+    options: SearchOptions,
+    orderBy: string,
+  ): T[] {
+    const params: Record<string, unknown> = { session_id: sessionId, limit: clampLimit(options.limit) };
+    let filter = "";
+    if (options.query?.trim()) {
+      const haystack = fields
+        .map((field) => `coalesce(json_extract(payload, '${field}'), '')`)
+        .join(" || ' ' || ");
+      filter = ` AND instr(berry_norm(${haystack}), berry_norm(@query)) > 0`;
+      params.query = options.query.trim();
+    }
+
+    const rows = this.db
+      .prepare(`SELECT payload FROM ${table} WHERE session_id = @session_id${filter} ORDER BY ${orderBy} LIMIT @limit`)
+      .all(params) as Array<{ payload: string }>;
+    return rows.map((row) => JSON.parse(row.payload) as T);
   }
 
   /**

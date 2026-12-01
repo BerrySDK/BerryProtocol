@@ -1,14 +1,21 @@
-export type BerryApiEventName =
-  | "connection.update"
-  | "qrcode.updated"
-  | "messages.upsert"
-  | "messages.update"
-  | "messages.delete"
-  | "chats.update"
-  | "contacts.update"
-  | "groups.update"
-  | "presence.update"
-  | "send.message";
+export const BERRY_API_EVENT_NAMES = [
+  "connection.update",
+  "qrcode.updated",
+  "messages.upsert",
+  "messages.update",
+  "messages.delete",
+  "messages.edited",
+  "poll.vote",
+  "call.received",
+  "chats.update",
+  "contacts.update",
+  "groups.update",
+  "group.participants.update",
+  "presence.update",
+  "send.message",
+] as const;
+
+export type BerryApiEventName = (typeof BERRY_API_EVENT_NAMES)[number];
 
 export type InstanceStatus =
   | "created"

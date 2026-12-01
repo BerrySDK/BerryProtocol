@@ -1,4 +1,3 @@
-import type { FastifyInstance } from "fastify";
 import type { InstanceManager } from "../../managers/InstanceManager.js";
 import { InstanceService } from "./instance.service.js";
 import { InstanceController } from "./instance.controller.js";

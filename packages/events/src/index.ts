@@ -179,6 +179,8 @@ export interface MediaPayload {
   url?: string;
   path?: string;
   buffer?: Buffer;
+  /** Base64 content, with or without a "data:<mime>;base64," prefix. */
+  base64?: string;
   fileName?: string;
   mimetype?: string;
   caption?: string;
@@ -195,11 +197,24 @@ export interface BaseMessage {
   buttonId?: string;
   selectedButtonId?: string;
   rawButtonParamsJson?: string;
+  /** Display name the sender set on WhatsApp (incoming messages only). */
+  pushName?: string;
+  /** True when the message was sent by this session (any linked device). */
+  fromMe?: boolean;
+  /** True for messages in a group chat. */
+  isGroup?: boolean;
+  /** Id of the message this one replies to, when it is a reply. */
+  quotedMessageId?: string;
+  /** JIDs mentioned in the message. */
+  mentions?: string[];
   type:
     | "text"
     | "image"
+    | "video"
+    | "sticker"
     | "audio"
     | "document"
+    | "poll"
     | "buttons"
     | "list"
     | "carousel"
@@ -219,9 +234,31 @@ export interface ImageMessage extends BaseMessage {
   media: MediaPayload;
 }
 
+export interface VideoMessage extends BaseMessage {
+  type: "video";
+  media: MediaPayload & { gifPlayback?: boolean; seconds?: number };
+}
+
+export interface StickerMessage extends BaseMessage {
+  type: "sticker";
+  media: MediaPayload & { isAnimated?: boolean };
+}
+
+export interface PollPayload {
+  name: string;
+  options: string[];
+  /** How many options a voter may pick. 0 or omitted = any number. */
+  selectableCount?: number;
+}
+
+export interface PollMessage extends BaseMessage {
+  type: "poll";
+  poll: PollPayload;
+}
+
 export interface AudioMessage extends BaseMessage {
   type: "audio";
-  media: MediaPayload;
+  media: MediaPayload & { ptt?: boolean; seconds?: number };
 }
 
 export interface DocumentMessage extends BaseMessage {
@@ -268,8 +305,11 @@ export interface ContactMessage extends BaseMessage {
 export type OutgoingMessage =
   | TextMessage
   | ImageMessage
+  | VideoMessage
+  | StickerMessage
   | AudioMessage
   | DocumentMessage
+  | PollMessage
   | ButtonsMessage
   | ListMessage
   | CarouselMessage
@@ -281,6 +321,63 @@ export type OutgoingMessage =
 export type IncomingMessage = OutgoingMessage & {
   from: string;
 };
+
+export interface CallRecord {
+  id: string;
+  /** Who is calling. */
+  from: string;
+  chatId: string;
+  isVideo: boolean;
+  isGroup: boolean;
+  groupJid?: string;
+  status: "offer" | "ringing" | "timeout" | "reject" | "accept" | "terminate";
+  date: string;
+  /** True when the call was rejected automatically (rejectCalls option). */
+  autoRejected?: boolean;
+}
+
+export type GroupParticipantAction = "add" | "remove" | "promote" | "demote" | "modify";
+
+export interface GroupParticipantsUpdate {
+  groupId: string;
+  author?: string;
+  action: GroupParticipantAction;
+  participants: string[];
+}
+
+export interface GroupUpdate {
+  id: string;
+  subject?: string;
+  description?: string;
+  announce?: boolean;
+  restrict?: boolean;
+  ephemeralDuration?: number;
+}
+
+export interface MessageDeleted {
+  messageId: string;
+  remoteJid: string;
+  /** Who deleted it (participant in groups). */
+  deletedBy?: string;
+  fromMe?: boolean;
+}
+
+export interface MessageEdited {
+  messageId: string;
+  remoteJid: string;
+  from?: string;
+  text: string;
+  editedAt: string;
+}
+
+export interface PollVote {
+  pollMessageId: string;
+  remoteJid: string;
+  voter: string;
+  /** Option names currently selected by this voter (empty = vote removed). */
+  selectedOptions: string[];
+  votedAt: string;
+}
 
 export interface MessageAck {
   messageId: string;
@@ -311,6 +408,12 @@ export interface BerryEventMap {
   "message.received": IncomingMessage;
   "message.sent": OutgoingMessage;
   "message.ack": MessageAck;
+  "message.deleted": MessageDeleted;
+  "message.edited": MessageEdited;
+  "poll.vote": PollVote;
+  "call.received": CallRecord;
+  "group.participants": GroupParticipantsUpdate;
+  "group.update": GroupUpdate;
   "presence.update": PresenceRecord;
   "chats.update": ChatRecord[];
   "sync.history": SyncBundle;

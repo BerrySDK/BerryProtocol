@@ -10,7 +10,6 @@ import { InstanceManager } from "./managers/InstanceManager.js";
 import { authMiddleware } from "./middlewares/auth.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import { RealtimeGateway } from "./realtime/RealtimeGateway.js";
-import { logger } from "./utils/logger.js";
 import { successResponse } from "./utils/response.js";
 import { registerInstanceRoutes } from "./modules/instance/instance.routes.js";
 import { registerWebhookRoutes } from "./modules/webhook/webhook.routes.js";

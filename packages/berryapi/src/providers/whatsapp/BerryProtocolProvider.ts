@@ -39,6 +39,9 @@ export class BerryProtocolProvider implements WhatsAppProvider {
       authFolder: env.BERRY_AUTH_FOLDER,
       printQrInTerminal: false,
       syncFullHistory: instance.settings?.syncFullHistory ?? false,
+      rejectCalls: instance.settings?.rejectCall ?? false,
+      autoReadMessages: instance.settings?.readMessages ?? false,
+      alwaysOnline: instance.settings?.alwaysOnline ?? false,
       logger: logger.child({ module: "provider", instanceName: instance.instanceName }),
     });
     this.bindEvents();
@@ -159,6 +162,34 @@ export class BerryProtocolProvider implements WhatsAppProvider {
     return this.client.fetchGroups();
   }
 
+  get groups(): BerryProtocol["groups"] {
+    return this.client.groups;
+  }
+
+  get chats(): BerryProtocol["chats"] {
+    return this.client.chats;
+  }
+
+  get profile(): BerryProtocol["profile"] {
+    return this.client.profile;
+  }
+
+  get search(): BerryProtocol["search"] {
+    return this.client.search;
+  }
+
+  async checkNumber(phoneOrJid: string): Promise<{ exists: boolean; jid?: string }> {
+    return this.client.checkNumber(phoneOrJid);
+  }
+
+  async applySettings(settings: Partial<InstanceSettings>): Promise<void> {
+    await this.client.setBehavior({
+      rejectCalls: settings.rejectCall,
+      autoReadMessages: settings.readMessages,
+      alwaysOnline: settings.alwaysOnline,
+    });
+  }
+
   onEvent(listener: (event: ProviderEventPayload) => void): void {
     this.listeners.add(listener);
   }
@@ -234,5 +265,11 @@ export class BerryProtocolProvider implements WhatsAppProvider {
     this.client.on("sync.groups", (payload) => this.emit("groups.update", payload));
     this.client.on("presence.update", (payload) => this.emit("presence.update", payload));
     this.client.on("message.sent", (payload) => this.emit("send.message", payload));
+    this.client.on("message.deleted", (payload) => this.emit("messages.delete", payload));
+    this.client.on("message.edited", (payload) => this.emit("messages.edited", payload));
+    this.client.on("poll.vote", (payload) => this.emit("poll.vote", payload));
+    this.client.on("call.received", (payload) => this.emit("call.received", payload));
+    this.client.on("group.participants", (payload) => this.emit("group.participants.update", payload));
+    this.client.on("group.update", (payload) => this.emit("groups.update", payload));
   }
 }
