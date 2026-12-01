@@ -66,7 +66,56 @@ export class SQLiteStore {
         payload TEXT NOT NULL,
         PRIMARY KEY (message_id, session_id)
       );
+
+      CREATE TABLE IF NOT EXISTS outgoing_messages (
+        message_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        payload BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (message_id, session_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS outgoing_messages_created_at
+        ON outgoing_messages(session_id, created_at);
     `);
+  }
+
+  /**
+   * Stores the encoded protobuf of a message this session sent, so the socket can
+   * answer WhatsApp retry receipts even after a process restart.
+   */
+  saveOutgoingMessage(sessionId: string, messageId: string, payload: Uint8Array): void {
+    this.db
+      .prepare(`
+        INSERT INTO outgoing_messages(message_id, session_id, payload, created_at)
+        VALUES (@message_id, @session_id, @payload, @created_at)
+        ON CONFLICT(message_id, session_id) DO UPDATE SET
+          payload = excluded.payload,
+          created_at = excluded.created_at
+      `)
+      .run({
+        message_id: messageId,
+        session_id: sessionId,
+        payload: Buffer.from(payload),
+        created_at: Date.now(),
+      });
+  }
+
+  getOutgoingMessage(sessionId: string, messageId: string): Buffer | null {
+    const row = this.db
+      .prepare(
+        "SELECT payload FROM outgoing_messages WHERE session_id = ? AND message_id = ?",
+      )
+      .get(sessionId, messageId) as { payload: Buffer } | undefined;
+    return row?.payload ?? null;
+  }
+
+  /** Deletes stored outgoing messages older than `maxAgeMs`. Returns the number of rows removed. */
+  pruneOutgoingMessages(sessionId: string, maxAgeMs: number): number {
+    const result = this.db
+      .prepare("DELETE FROM outgoing_messages WHERE session_id = ? AND created_at < ?")
+      .run(sessionId, Date.now() - maxAgeMs);
+    return result.changes;
   }
 
   saveSession(sessionId: string, snapshot: AuthStateSnapshot): void {

@@ -14,6 +14,10 @@ export interface ConnectionState {
   connectedAt?: string;
   disconnectedAt?: string;
   reason?: string;
+  /** Raw WhatsApp/transport status code of the disconnect, when known. */
+  statusCode?: number;
+  /** True when the SDK will try to reconnect on its own after this close. */
+  willReconnect?: boolean;
 }
 
 export interface AuthStateSnapshot {
@@ -300,6 +304,8 @@ export interface BerryEventMap {
   "connection.open": ConnectionState;
   "connection.close": ConnectionState;
   "connection.reconnecting": { sessionId: string; attempt: number; delayMs: number };
+  /** Emitted when automatic reconnection gave up after `attempts` tries. */
+  "connection.failed": { sessionId: string; attempts: number; reason: string };
   "auth.success": AuthStateSnapshot;
   "auth.error": { sessionId: string; error: string };
   "message.received": IncomingMessage;

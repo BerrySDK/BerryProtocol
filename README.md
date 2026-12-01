@@ -151,6 +151,34 @@ await client.connectWithQr();
 
 ---
 
+# Connection & Reliability
+
+BerryProtocol reconnects on its own and keeps enough state to answer WhatsApp
+retry receipts (so interactive messages never get stuck on "Waiting for this message").
+
+```ts
+const client = new BerryProtocol({
+  sessionId: "default",
+  reconnectDelayMs: 3000, // first retry; grows exponentially with jitter
+  reconnectMaxDelayMs: 60000, // cap for a single delay
+  reconnectMaxAttempts: 10, // then "connection.failed" is emitted
+  syncFullHistory: false, // set true to request the whole chat history on first link
+  clearAuthOnLogout: true, // delete stale credentials when WhatsApp logs the session out
+  persistOutgoingMessages: true, // keep sent messages in SQLite for retry receipts
+  outgoingMessageRetentionMs: 7 * 24 * 60 * 60 * 1000,
+});
+
+client.on("connection.close", ({ reason, statusCode, willReconnect }) => {
+  console.log("closed", reason, statusCode, willReconnect ? "(reconnecting)" : "");
+});
+
+client.on("connection.failed", ({ attempts, reason }) => {
+  console.error(`gave up after ${attempts} attempts: ${reason}`);
+});
+```
+
+---
+
 # Interactive Message Examples
 
 ## Reply Buttons

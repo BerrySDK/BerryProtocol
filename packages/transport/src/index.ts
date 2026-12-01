@@ -13,6 +13,7 @@ export {
   fetchLatestBaileysVersion,
   generateWAMessageFromContent,
   makeCacheableSignalKeyStore,
+  normalizeMessageContent,
   proto,
   prepareWAMessageMedia,
   useMultiFileAuthState,

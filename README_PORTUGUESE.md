@@ -151,6 +151,34 @@ await client.connectWithQr();
 
 ---
 
+# Conexão e Confiabilidade
+
+O BerryProtocol reconecta sozinho e guarda o necessário para responder aos pedidos de
+reenvio do WhatsApp (assim mensagens interativas não ficam presas em "Aguardando mensagem").
+
+```ts
+const client = new BerryProtocol({
+  sessionId: "default",
+  reconnectDelayMs: 3000, // primeira tentativa; cresce exponencialmente com jitter
+  reconnectMaxDelayMs: 60000, // limite de uma única espera
+  reconnectMaxAttempts: 10, // depois disso emite "connection.failed"
+  syncFullHistory: false, // true para pedir todo o histórico ao conectar
+  clearAuthOnLogout: true, // apaga credenciais inválidas quando o WhatsApp desloga a sessão
+  persistOutgoingMessages: true, // guarda mensagens enviadas no SQLite para reenvios
+  outgoingMessageRetentionMs: 7 * 24 * 60 * 60 * 1000,
+});
+
+client.on("connection.close", ({ reason, statusCode, willReconnect }) => {
+  console.log("closed", reason, statusCode, willReconnect ? "(reconectando)" : "");
+});
+
+client.on("connection.failed", ({ attempts, reason }) => {
+  console.error(`desistiu após ${attempts} tentativas: ${reason}`);
+});
+```
+
+---
+
 # Exemplos de Mensagens Interativas
 
 ## Botões de Resposta
