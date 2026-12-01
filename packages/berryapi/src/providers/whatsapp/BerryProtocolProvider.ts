@@ -1,5 +1,5 @@
 import BerryProtocol, { type BerrySendRawOptions } from "@berrysdk/core";
-import type { BerryApiEventName, InstanceRecord } from "../../types/index.js";
+import type { BerryApiEventName, InstanceRecord, InstanceSettings } from "../../types/index.js";
 import type {
   ProviderConnectOptions,
   ProviderEventPayload,
@@ -29,13 +29,16 @@ export class BerryProtocolProvider implements WhatsAppProvider {
     connectionState: "disconnected",
   };
 
-  constructor(instance: Pick<InstanceRecord, "instanceName">) {
+  constructor(
+    instance: Pick<InstanceRecord, "instanceName"> & { settings?: Partial<InstanceSettings> },
+  ) {
     this.instanceName = instance.instanceName;
     this.client = new BerryProtocol({
       sessionId: instance.instanceName,
       databasePath: env.BERRY_SQLITE_PATH,
       authFolder: env.BERRY_AUTH_FOLDER,
       printQrInTerminal: false,
+      syncFullHistory: instance.settings?.syncFullHistory ?? false,
       logger: logger.child({ module: "provider", instanceName: instance.instanceName }),
     });
     this.bindEvents();
@@ -182,6 +185,15 @@ export class BerryProtocolProvider implements WhatsAppProvider {
         ...this.state,
         status: "disconnected",
         connectionState: "closed",
+      };
+      this.emit("connection.update", payload);
+    });
+
+    this.client.on("connection.failed", (payload) => {
+      this.state = {
+        ...this.state,
+        status: "disconnected",
+        connectionState: "failed",
       };
       this.emit("connection.update", payload);
     });

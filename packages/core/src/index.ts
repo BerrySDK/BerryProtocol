@@ -37,7 +37,7 @@ import {
   createReactionMessage,
   createTextMessage,
 } from "@berrysdk/messages";
-import { BerrySocket } from "@berrysdk/socket";
+import { BerrySocket, createEncodedMessageStore, type SocketOptions } from "@berrysdk/socket";
 import { SQLiteStore } from "@berrysdk/store";
 
 export interface BerryClientOptions {
@@ -47,7 +47,23 @@ export interface BerryClientOptions {
   auth?: BerryAuthOptions;
   logger?: Logger;
   reconnectMaxAttempts?: number;
+  /** Base delay of the exponential reconnect backoff. Default: 3000ms. */
   reconnectDelayMs?: number;
+  /** Upper bound of a single reconnect delay. Default: 60000ms. */
+  reconnectMaxDelayMs?: number;
+  /** Request full chat history on first link. Default: false. */
+  syncFullHistory?: boolean;
+  /** Pin the WhatsApp Web version instead of fetching the latest one. */
+  version?: SocketOptions["version"];
+  /** Delete the auth folder when WhatsApp reports a logout. Default: true. */
+  clearAuthOnLogout?: boolean;
+  /**
+   * Persist sent messages in SQLite so WhatsApp retry receipts can be answered
+   * after a restart. Default: true.
+   */
+  persistOutgoingMessages?: boolean;
+  /** How long persisted outgoing messages are kept. Default: 7 days. */
+  outgoingMessageRetentionMs?: number;
   printQrInTerminal?: boolean;
   qrSmall?: boolean;
 }
@@ -58,6 +74,7 @@ export interface ConnectFlowOptions {
 
 type BerryMediaSource = Buffer | { url: string | URL };
 const MAX_CAROUSEL_CARDS = 10;
+const DEFAULT_OUTGOING_MESSAGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const assertWhatsAppJid = (jid: string): string => {
   const normalized = jid.trim();
@@ -155,13 +172,41 @@ export class BerryClient {
         sessionId: options.sessionId,
         logger: this.logger,
         reconnectDelayMs: options.reconnectDelayMs,
+        reconnectMaxDelayMs: options.reconnectMaxDelayMs,
         reconnectMaxAttempts: options.reconnectMaxAttempts,
         authFolder: options.authFolder,
         auth: options.auth,
+        syncFullHistory: options.syncFullHistory,
+        version: options.version,
+        clearAuthOnLogout: options.clearAuthOnLogout,
+        messageStore:
+          options.persistOutgoingMessages === false
+            ? undefined
+            : createEncodedMessageStore({
+                save: (messageId, payload) =>
+                  this.store.saveOutgoingMessage(options.sessionId, messageId, payload),
+                load: (messageId) => this.store.getOutgoingMessage(options.sessionId, messageId),
+              }),
       },
       this.bus,
     );
     this.bindInternals();
+    this.pruneOutgoingMessages();
+  }
+
+  private pruneOutgoingMessages(): void {
+    if (this.options.persistOutgoingMessages === false) {
+      return;
+    }
+
+    try {
+      this.store.pruneOutgoingMessages(
+        this.options.sessionId,
+        this.options.outgoingMessageRetentionMs ?? DEFAULT_OUTGOING_MESSAGE_RETENTION_MS,
+      );
+    } catch (error) {
+      this.logger.warn({ err: error }, "failed to prune persisted outgoing messages");
+    }
   }
 
   on<EventName extends keyof BerryEventMap>(
@@ -233,6 +278,7 @@ export class BerryClient {
         this.bus.off("connection.open", handleOpen);
         this.bus.off("auth.error", handleAuthError);
         this.bus.off("connection.close", handleClose);
+        this.bus.off("connection.failed", handleFailed);
       };
 
       const handleOpen = () => {
@@ -245,8 +291,9 @@ export class BerryClient {
         reject(new Error(error));
       };
 
-      const handleClose = ({ reason }: BerryEventMap["connection.close"]) => {
-        if (reason === "restart_required") {
+      const handleClose = ({ reason, willReconnect }: BerryEventMap["connection.close"]) => {
+        // The socket reconnects on its own for transient closes; keep waiting.
+        if (willReconnect || reason === "restart_required") {
           return;
         }
 
@@ -254,9 +301,15 @@ export class BerryClient {
         reject(new Error(`WhatsApp connection closed before opening (${reason}).`));
       };
 
+      const handleFailed = ({ attempts, reason }: BerryEventMap["connection.failed"]) => {
+        cleanup();
+        reject(new Error(`WhatsApp connection failed after ${attempts} attempts (${reason}).`));
+      };
+
       this.bus.on("connection.open", handleOpen);
       this.bus.on("auth.error", handleAuthError);
       this.bus.on("connection.close", handleClose);
+      this.bus.on("connection.failed", handleFailed);
     });
   }
 
@@ -801,6 +854,7 @@ export class BerryClient {
         this.bus.off("connection.open", handleOpen);
         this.bus.off("auth.error", handleAuthError);
         this.bus.off("connection.close", handleClose);
+        this.bus.off("connection.failed", handleFailed);
       };
 
       const handleReady = () => {
@@ -818,8 +872,8 @@ export class BerryClient {
         reject(new Error(error));
       };
 
-      const handleClose = ({ reason }: BerryEventMap["connection.close"]) => {
-        if (reason === "restart_required") {
+      const handleClose = ({ reason, willReconnect }: BerryEventMap["connection.close"]) => {
+        if (willReconnect || reason === "restart_required") {
           return;
         }
 
@@ -827,10 +881,16 @@ export class BerryClient {
         reject(new Error(`WhatsApp connection closed during auth flow (${reason}).`));
       };
 
+      const handleFailed = ({ attempts, reason }: BerryEventMap["connection.failed"]) => {
+        cleanup();
+        reject(new Error(`WhatsApp connection failed after ${attempts} attempts (${reason}).`));
+      };
+
       this.bus.on(readyEvent, handleReady);
       this.bus.on("connection.open", handleOpen);
       this.bus.on("auth.error", handleAuthError);
       this.bus.on("connection.close", handleClose);
+      this.bus.on("connection.failed", handleFailed);
     });
 
     const connectPromise = this.socket.connect(auth);

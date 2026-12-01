@@ -15,7 +15,12 @@ import {
   type ListPayload,
   type MessageAck,
 } from "@berrysdk/events";
-import { proto, type BinaryNode, type WAMessage } from "@berrysdk/transport";
+import {
+  normalizeMessageContent,
+  proto,
+  type BinaryNode,
+  type WAMessage,
+} from "@berrysdk/transport";
 
 type NativeFlowCapableButton = {
   id?: string;
@@ -29,6 +34,12 @@ type NativeFlowCapableButton = {
 };
 
 type CarouselInteractiveCard = proto.Message.IInteractiveMessage;
+
+const TRANSPORT_ONLY_FIELDS = new Set([
+  "messageContextInfo",
+  "senderKeyDistributionMessage",
+  "fastRatchetKeySenderKeyDistributionMessage",
+]);
 
 const parseJsonObject = (value?: string | null): Record<string, unknown> | null => {
   if (!value) {
@@ -107,13 +118,33 @@ export const ackFromWebMessageStatus = (status?: number | null): MessageAck["ack
   }
 };
 
-export const normalizeMessageText = (message: WAMessage["message"]): string | undefined =>
-  message?.conversation ??
-  message?.extendedTextMessage?.text ??
-  message?.imageMessage?.caption ??
-  message?.videoMessage?.caption ??
-  message?.documentMessage?.caption ??
-  undefined;
+export const normalizeMessageText = (message: WAMessage["message"]): string | undefined => {
+  const content = normalizeMessageContent(message);
+  return (
+    content?.conversation ??
+    content?.extendedTextMessage?.text ??
+    content?.imageMessage?.caption ??
+    content?.videoMessage?.caption ??
+    content?.documentMessage?.caption ??
+    // Replies to buttons / lists carry the label the user tapped.
+    content?.buttonsResponseMessage?.selectedDisplayText ??
+    content?.templateButtonReplyMessage?.selectedDisplayText ??
+    content?.listResponseMessage?.title ??
+    content?.interactiveResponseMessage?.body?.text ??
+    undefined
+  );
+};
+
+/**
+ * Converts a WhatsApp message timestamp (seconds, possibly a protobuf Long) into
+ * an ISO string, falling back to "now" when it is missing.
+ */
+export const messageTimestampToIso = (timestamp: WAMessage["messageTimestamp"]): string => {
+  const seconds = timestamp === null || timestamp === undefined ? NaN : Number(timestamp);
+  return Number.isFinite(seconds) && seconds > 0
+    ? new Date(seconds * 1000).toISOString()
+    : new Date().toISOString();
+};
 
 export const listToInteractivePayload = (list: ListPayload): InteractivePayload => ({
   header: list.title
@@ -480,8 +511,19 @@ export const extractButtonsPayload = (
 
 export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage | null => {
   const key = waMessage.key;
-  const message = waMessage.message;
+  // Unwrap ephemeral / view-once / edited / document-with-caption containers so
+  // disappearing-message chats are parsed like regular ones.
+  const message = normalizeMessageContent(waMessage.message);
   if (!message) {
+    return null;
+  }
+
+  // Protocol-only payloads (revokes, ephemeral settings, history sync notices,
+  // bare sender-key distributions) are not user messages.
+  const hasOnlyTransportPayload = Object.keys(message).every((field) =>
+    TRANSPORT_ONLY_FIELDS.has(field),
+  );
+  if (message.protocolMessage || hasOnlyTransportPayload) {
     return null;
   }
 
@@ -493,7 +535,7 @@ export const normalizeIncomingMessage = (waMessage: WAMessage): IncomingMessage 
     chatId: remoteJid,
     remoteJid,
     from: key.participant ?? remoteJid,
-    timestamp: new Date(Number(waMessage.messageTimestamp ?? Date.now()) * 1000).toISOString(),
+    timestamp: messageTimestampToIso(waMessage.messageTimestamp),
     ack: ackFromWebMessageStatus(waMessage.status),
     ...selection,
   } as const;

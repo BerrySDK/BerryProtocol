@@ -5,8 +5,8 @@
  * @license Apache-2.0
  * @author Lipe Devv and Berry Protocol
  */
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import makeWASocket, {
   type AnyMessageContent,
   type BinaryNode,
@@ -49,15 +49,99 @@ import {
   listToInteractiveMessageContent,
   normalizeIncomingMessage,
 } from "@berrysdk/wa-message";
+import {
+  abortableDelay,
+  BoundedCache,
+  computeReconnectDelay,
+  generateNumericPairingCode,
+  getDisconnectStatusCode,
+  withTimeoutFallback,
+} from "./utils.js";
+
+export * from "./utils.js";
+
+/**
+ * Optional persistent store for messages this session sent. WhatsApp asks the
+ * sender to re-encrypt and resend a message when the recipient device could not
+ * decrypt it ("retry receipt"); without the original content the recipient sees
+ * "Waiting for this message". The in-memory cache covers the common case; a
+ * persistent store also covers retries that arrive after a process restart.
+ */
+export interface OutgoingMessageStore {
+  get(messageId: string): Promise<proto.IMessage | undefined> | proto.IMessage | undefined;
+  set(messageId: string, message: proto.IMessage): Promise<void> | void;
+}
+
+/**
+ * Adapts a byte-oriented backend (SQLite, Redis, files...) into an
+ * {@link OutgoingMessageStore} by protobuf-encoding the message content.
+ */
+export const createEncodedMessageStore = (backend: {
+  save(messageId: string, payload: Uint8Array): Promise<void> | void;
+  load(messageId: string): Promise<Uint8Array | null | undefined> | Uint8Array | null | undefined;
+}): OutgoingMessageStore => ({
+  set: (messageId, message) => backend.save(messageId, proto.Message.encode(message).finish()),
+  get: async (messageId) => {
+    const payload = await backend.load(messageId);
+    return payload ? proto.Message.decode(payload) : undefined;
+  },
+});
 
 export interface SocketOptions {
   sessionId: string;
   logger?: Logger;
+  /** Maximum automatic reconnect attempts before giving up. Default: 10. */
   reconnectMaxAttempts?: number;
+  /** Base delay for exponential reconnect backoff. Default: 3000ms. */
   reconnectDelayMs?: number;
+  /** Upper bound for a single reconnect delay. Default: 60000ms. */
+  reconnectMaxDelayMs?: number;
   authFolder?: string;
   auth?: BerryAuthOptions;
+  /** Request the full chat history on first link. Heavy for big accounts. Default: false. */
+  syncFullHistory?: boolean;
+  /** Pin the WhatsApp Web version instead of fetching the latest one. */
+  version?: WAVersion;
+  /** How many sent messages to keep in memory for retry receipts. Default: 2000. */
+  messageCacheSize?: number;
+  /** How long sent messages stay in the in-memory retry cache. Default: 24h. */
+  messageCacheTtlMs?: number;
+  /** Persistent fallback for sent messages (see {@link OutgoingMessageStore}). */
+  messageStore?: OutgoingMessageStore;
+  /** Delete the auth folder when WhatsApp reports the session as logged out. Default: true. */
+  clearAuthOnLogout?: boolean;
+  /**
+   * Advanced: override the transport socket factory (custom transports, tests).
+   * Defaults to the bundled WhatsApp Web transport.
+   */
+  makeSocket?: typeof makeWASocket;
 }
+
+type WAVersion = [number, number, number];
+type SocketEventEmitter = WASocket["ev"];
+type ConnectOutcome = "open" | "restart_required" | "logged_out" | "closed";
+type CloseReason = "logged_out" | "restart_required" | "manual" | "connection_closed";
+
+interface SocketContext {
+  sock: WASocket;
+  generation: number;
+  opened: boolean;
+  disposed: boolean;
+  dispose: () => void;
+  settle: (outcome: ConnectOutcome) => void;
+}
+
+const DEFAULT_RECONNECT_MAX_ATTEMPTS = 10;
+const DEFAULT_RECONNECT_DELAY_MS = 3_000;
+const DEFAULT_RECONNECT_MAX_DELAY_MS = 60_000;
+const DEFAULT_MESSAGE_CACHE_SIZE = 2_000;
+const DEFAULT_MESSAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
+const RETRY_COUNTER_CACHE_SIZE = 5_000;
+const RETRY_COUNTER_TTL_MS = 60 * 60 * 1_000;
+const VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
+const VERSION_FETCH_TIMEOUT_MS = 10_000;
+
+let cachedWebVersion: { version: WAVersion; fetchedAt: number } | undefined;
 
 type MessageContent = Record<string, unknown>;
 const shouldDebugOutgoingMessages = process.env.BERRY_DEBUG_WA_MESSAGE === "1";
@@ -100,48 +184,6 @@ const aiLabelAdditionalNode = (): BinaryNode => ({
   content: undefined,
 });
 
-const generateNumericPairingCode = (): string =>
-  Math.floor(10_000_000 + Math.random() * 90_000_000).toString();
-
-const getStatusCode = (error: unknown): number | undefined => {
-  if (!error || typeof error !== "object") {
-    return undefined;
-  }
-
-  const candidate = error as {
-    output?: { statusCode?: number };
-    data?: { attrs?: { code?: string | number } };
-    message?: string;
-  };
-
-  const directCode = candidate.output?.statusCode;
-  if (typeof directCode === "number") {
-    return directCode;
-  }
-
-  const streamCode = candidate.data?.attrs?.code;
-  if (typeof streamCode === "number") {
-    return streamCode;
-  }
-
-  if (typeof streamCode === "string" && /^\d+$/.test(streamCode)) {
-    return Number(streamCode);
-  }
-
-  if (typeof candidate.message === "string") {
-    if (candidate.message.toLowerCase().includes("restart required")) {
-      return DisconnectReason.restartRequired;
-    }
-
-    const match = candidate.message.match(/\b(401|408|411|428|440|500|503|515)\b/);
-    if (match) {
-      return Number(match[1]);
-    }
-  }
-
-  return undefined;
-};
-
 const toChatRecord = (chat: Record<string, unknown>): ChatRecord => ({
   id: String(chat.id ?? ""),
   name: typeof chat.name === "string" ? chat.name : undefined,
@@ -176,25 +218,31 @@ const toGroupRecord = (group: Record<string, unknown>): GroupRecord => ({
 export class BerrySocket {
   private readonly logger: Logger;
   private reconnectAttempts = 0;
-  private reconnectTimer?: NodeJS.Timeout;
   private manualClose = false;
   private connected = false;
   private sock?: WASocket;
+  private current?: SocketContext;
   private connectPromise?: Promise<void>;
+  /** Bumped on every manual disconnect so stale connect loops stop themselves. */
+  private loopGeneration = 0;
+  private delayAbort?: AbortController;
   private authFolder?: string;
   private auth: BerryAuthOptions;
   private pairingCodeRequested = false;
-  private readonly retryCounterMap = new Map<string, unknown>();
+  private readonly retryCounterCache = new BoundedCache<unknown>({
+    maxEntries: RETRY_COUNTER_CACHE_SIZE,
+    ttlMs: RETRY_COUNTER_TTL_MS,
+  });
   private readonly msgRetryCounterCache = {
-    get: <T>(key: string) => this.retryCounterMap.get(key) as T | undefined,
+    get: <T>(key: string) => this.retryCounterCache.get(key) as T | undefined,
     set: <T>(key: string, value: T) => {
-      this.retryCounterMap.set(key, value);
+      this.retryCounterCache.set(key, value);
       return true;
     },
-    del: (key: string) => this.retryCounterMap.delete(key),
-    flushAll: () => this.retryCounterMap.clear(),
+    del: (key: string) => (this.retryCounterCache.delete(key) ? 1 : 0),
+    flushAll: () => this.retryCounterCache.clear(),
   };
-  private readonly sentMessages = new Map<string, WAMessage>();
+  private readonly sentMessages: BoundedCache<proto.IMessage>;
 
   constructor(
     private readonly options: SocketOptions,
@@ -202,6 +250,10 @@ export class BerrySocket {
   ) {
     this.logger = options.logger ?? pino({ name: "berry-socket" });
     this.auth = options.auth ?? { method: "link" };
+    this.sentMessages = new BoundedCache<proto.IMessage>({
+      maxEntries: options.messageCacheSize ?? DEFAULT_MESSAGE_CACHE_SIZE,
+      ttlMs: options.messageCacheTtlMs ?? DEFAULT_MESSAGE_CACHE_TTL_MS,
+    });
   }
 
   setAuth(auth: BerryAuthOptions): void {
@@ -219,6 +271,11 @@ export class BerrySocket {
     this.pairingCodeRequested = false;
   }
 
+  /**
+   * Opens the WhatsApp connection. Resolves once the session is open, rejects if
+   * the session was logged out, reconnection gave up, or `disconnect()` was called
+   * before the connection opened. Concurrent calls share the same attempt.
+   */
   async connect(auth?: BerryAuthOptions): Promise<void> {
     if (auth) {
       this.setAuth(auth);
@@ -228,21 +285,50 @@ export class BerrySocket {
       return this.connectPromise;
     }
 
+    if (this.isConnected()) {
+      return;
+    }
+
     this.manualClose = false;
     this.pairingCodeRequested = false;
-    this.connectPromise = this.connectUntilReady();
-    return this.connectPromise.finally(() => {
-      this.connectPromise = undefined;
-    });
+    this.reconnectAttempts = 0;
+    return this.startConnectLoop(false);
   }
 
   async disconnect(reason = "manual"): Promise<void> {
     this.manualClose = true;
-    clearTimeout(this.reconnectTimer);
-    this.connected = false;
-    this.sock?.end(new Error(reason));
-    this.sock?.ws.close();
+    this.loopGeneration += 1;
+    this.delayAbort?.abort();
+    this.delayAbort = undefined;
+    this.connectPromise = undefined;
+
+    const context = this.current;
+    this.current = undefined;
     this.sock = undefined;
+    const wasConnected = this.connected;
+    this.connected = false;
+
+    if (!context) {
+      return;
+    }
+
+    context.dispose();
+    context.settle("closed");
+
+    if (wasConnected || context.opened) {
+      this.bus.emit("connection.close", {
+        sessionId: this.options.sessionId,
+        disconnectedAt: new Date().toISOString(),
+        reason: "manual",
+        willReconnect: false,
+      });
+    }
+
+    try {
+      await context.sock.end(new Error(reason));
+    } catch (error) {
+      this.logger.debug({ err: error }, "error while closing WhatsApp socket");
+    }
   }
 
   async reconnect(): Promise<void> {
@@ -251,11 +337,15 @@ export class BerrySocket {
   }
 
   async logout(): Promise<void> {
+    // Mark as intentional before the transport emits its "logged out" close.
     this.manualClose = true;
-    clearTimeout(this.reconnectTimer);
-    this.connected = false;
-    await this.sock?.logout();
-    this.sock = undefined;
+    const sock = this.sock;
+    try {
+      await sock?.logout();
+    } finally {
+      await this.disconnect("logout");
+      await this.clearAuthState();
+    }
   }
 
   isConnected(): boolean {
@@ -276,10 +366,7 @@ export class BerrySocket {
       throw new Error("WhatsApp did not return a message receipt for the send operation.");
     }
 
-    if (result.key.id) {
-      this.sentMessages.set(result.key.id, result);
-    }
-
+    this.rememberSentMessage(result);
     return result;
   }
 
@@ -304,82 +391,35 @@ export class BerrySocket {
   }
 
   async sendLegacyButtonsMessage(to: string, buttons: ButtonsPayload): Promise<WAMessage> {
-    if (!this.sock?.user?.id) {
-      throw new Error("Socket is not connected.");
-    }
-
-    const recipientJid = assertTransportJid(to);
-    const content = buttonsPayloadToLegacyButtonsMessageContent(buttons);
-    const fullMessage = generateWAMessageFromContent(recipientJid, content, {
-      userJid: this.sock.user.id,
-    });
-    this.logOutgoingMessage("buttons-legacy", fullMessage);
-
-    await this.sock.relayMessage(recipientJid, fullMessage.message!, {
-      messageId: fullMessage.key.id!,
-    });
-
-    return fullMessage as WAMessage;
+    return this.relayPreparedMessage(
+      "buttons-legacy",
+      to,
+      buttonsPayloadToLegacyButtonsMessageContent(buttons),
+    );
   }
 
   async sendInteractiveMessage(to: string, interactive: InteractivePayload): Promise<WAMessage> {
-    if (!this.sock?.user?.id) {
-      throw new Error("Socket is not connected.");
-    }
-
-    const recipientJid = assertTransportJid(to);
-    const content = interactivePayloadToMessageContent(interactive);
-    const fullMessage = generateWAMessageFromContent(recipientJid, content, {
-      userJid: this.sock.user.id,
-    });
-    this.logOutgoingMessage("interactive", fullMessage);
-
-    await this.sock.relayMessage(recipientJid, fullMessage.message!, {
-      messageId: fullMessage.key.id!,
-      additionalNodes: interactiveNativeFlowAdditionalNodes(),
-    });
-
-    return fullMessage as WAMessage;
+    return this.relayPreparedMessage(
+      "interactive",
+      to,
+      interactivePayloadToMessageContent(interactive),
+      { additionalNodes: interactiveNativeFlowAdditionalNodes() },
+    );
   }
 
   async sendReplyButtonsMessage(to: string, buttons: ButtonsPayload): Promise<WAMessage> {
-    if (!this.sock?.user?.id) {
-      throw new Error("Socket is not connected.");
-    }
-
-    const recipientJid = assertTransportJid(to);
-    const content = buttonsPayloadToNativeFlowInteractiveContent(buttons);
-    const fullMessage = generateWAMessageFromContent(recipientJid, content, {
-      userJid: this.sock.user.id,
-    });
-    this.logOutgoingMessage("buttons", fullMessage);
-
-    await this.sock.relayMessage(recipientJid, fullMessage.message!, {
-      messageId: fullMessage.key.id!,
-      additionalNodes: interactiveNativeFlowAdditionalNodes(),
-    });
-
-    return fullMessage as WAMessage;
+    return this.relayPreparedMessage(
+      "buttons",
+      to,
+      buttonsPayloadToNativeFlowInteractiveContent(buttons),
+      { additionalNodes: interactiveNativeFlowAdditionalNodes() },
+    );
   }
 
   async sendListMessage(to: string, list: ListPayload): Promise<WAMessage> {
-    if (!this.sock?.user?.id) {
-      throw new Error("Socket is not connected.");
-    }
-
-    const recipientJid = assertTransportJid(to);
-    const content = listToInteractiveMessageContent(list);
-    const fullMessage = generateWAMessageFromContent(recipientJid, content, {
-      userJid: this.sock.user.id,
-    });
-    this.logOutgoingMessage("list", fullMessage);
-
-    await this.sock.relayMessage(recipientJid, fullMessage.message!, {
-      messageId: fullMessage.key.id!,
+    return this.relayPreparedMessage("list", to, listToInteractiveMessageContent(list), {
       additionalNodes: interactiveNativeFlowAdditionalNodes(),
     });
-
-    return fullMessage as WAMessage;
   }
 
   async sendCarouselMessage(
@@ -387,10 +427,7 @@ export class BerrySocket {
     payload: CarouselMessagePayload,
     options?: { ai?: boolean },
   ): Promise<WAMessage> {
-    if (!this.sock?.user?.id) {
-      throw new Error("Socket is not connected.");
-    }
-
+    this.requireSocketUser();
     const recipientJid = assertTransportJid(to);
     const cards = payload.cards ?? [];
 
@@ -402,23 +439,20 @@ export class BerrySocket {
       throw new Error(`Carousel payload supports at most ${MAX_CAROUSEL_CARDS} cards.`);
     }
 
+    if (options?.ai && !isPrivateChatJid(recipientJid)) {
+      throw new Error("AI labeled carousel messages are only allowed in private chat.");
+    }
+
     this.assertCarouselCardType(payload);
 
-    const preparedCards = await Promise.all(cards.map((card, index) => this.prepareCarouselCard(card, index)));
+    const preparedCards = await Promise.all(
+      cards.map((card, index) => this.prepareCarouselCard(card, index)),
+    );
     const content = carouselPayloadToMessageContent({
       text: payload.text,
       footer: payload.footer,
       cards: preparedCards,
     });
-    const fullMessage = generateWAMessageFromContent(recipientJid, content, {
-      userJid: this.sock.user.id,
-    });
-
-    if (options?.ai) {
-      this.applyAiLabelToCarouselMessage(recipientJid, fullMessage);
-    }
-
-    this.logOutgoingMessage("carousel", fullMessage);
 
     const additionalNodes: BinaryNode[] = [];
     if (preparedCards.some((card) => !!card.nativeFlowMessage?.buttons?.length)) {
@@ -429,12 +463,12 @@ export class BerrySocket {
       additionalNodes.push(aiLabelAdditionalNode());
     }
 
-    await this.sock.relayMessage(recipientJid, fullMessage.message!, {
-      messageId: fullMessage.key.id!,
-      ...(additionalNodes.length ? { additionalNodes } : {}),
+    return this.relayPreparedMessage("carousel", recipientJid, content, {
+      additionalNodes: additionalNodes.length ? additionalNodes : undefined,
+      beforeRelay: options?.ai
+        ? (message) => this.applyAiLabelToCarouselMessage(recipientJid, message)
+        : undefined,
     });
-
-    return fullMessage as WAMessage;
   }
 
   async subscribePresence(jid: string): Promise<void> {
@@ -468,29 +502,228 @@ export class BerrySocket {
   }
 
   async downloadMedia(message: WAMessage): Promise<Buffer> {
-    const data = await downloadMediaMessage(message, "buffer", {});
+    const data = await downloadMediaMessage(
+      message,
+      "buffer",
+      {},
+      this.sock
+        ? {
+            logger: this.logger,
+            reuploadRequest: this.sock.updateMediaMessage,
+          }
+        : undefined,
+    );
     return Buffer.isBuffer(data) ? data : Buffer.from(data);
   }
 
-  private async connectUntilReady(): Promise<void> {
-    while (true) {
-      const outcome = await this.createSocketAndWaitUntilOpen();
-      if (outcome === "open") {
-        return;
-      }
+  /**
+   * Builds, relays and remembers a message assembled outside `sendMessage`
+   * (interactive lists, buttons, carousels). Remembering is what lets the
+   * transport answer WhatsApp retry receipts for these messages.
+   */
+  private async relayPreparedMessage(
+    kind: string,
+    to: string,
+    content: Record<string, unknown>,
+    options?: {
+      additionalNodes?: BinaryNode[];
+      beforeRelay?: (message: WAMessage) => void;
+    },
+  ): Promise<WAMessage> {
+    const sock = this.requireSocketUser();
+    const recipientJid = assertTransportJid(to);
+    const fullMessage = generateWAMessageFromContent(recipientJid, content as never, {
+      userJid: sock.user!.id,
+    }) as WAMessage;
 
-      if (outcome === "restart_required") {
-        this.bus.emit("connection.reconnecting", {
-          sessionId: this.options.sessionId,
-          attempt: this.reconnectAttempts + 1,
-          delayMs: 0,
-        });
-        this.sock = undefined;
-        continue;
-      }
+    options?.beforeRelay?.(fullMessage);
+    this.logOutgoingMessage(kind, fullMessage);
 
+    await sock.relayMessage(recipientJid, fullMessage.message!, {
+      messageId: fullMessage.key.id!,
+      ...(options?.additionalNodes?.length ? { additionalNodes: options.additionalNodes } : {}),
+    });
+
+    this.rememberSentMessage(fullMessage);
+    return fullMessage;
+  }
+
+  private requireSocketUser(): WASocket {
+    if (!this.sock?.user?.id) {
+      throw new Error("Socket is not connected.");
+    }
+
+    return this.sock;
+  }
+
+  private rememberSentMessage(message: WAMessage): void {
+    const id = message.key.id;
+    if (!id || !message.message) {
       return;
     }
+
+    this.sentMessages.set(id, message.message);
+
+    const store = this.options.messageStore;
+    if (!store) {
+      return;
+    }
+
+    void Promise.resolve()
+      .then(() => store.set(id, message.message!))
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, messageId: id }, "failed to persist outgoing message");
+      });
+  }
+
+  private async getSentMessage(messageId: string): Promise<proto.IMessage | undefined> {
+    const cached = this.sentMessages.get(messageId);
+    if (cached) {
+      return cached;
+    }
+
+    const store = this.options.messageStore;
+    if (!store) {
+      return undefined;
+    }
+
+    try {
+      const stored = await store.get(messageId);
+      if (stored) {
+        this.sentMessages.set(messageId, stored);
+      }
+      return stored ?? undefined;
+    } catch (error) {
+      this.logger.warn({ err: error, messageId }, "failed to load outgoing message from store");
+      return undefined;
+    }
+  }
+
+  private startConnectLoop(backoffFirst: boolean): Promise<void> {
+    const generation = this.loopGeneration;
+    const loop = this.runConnectLoop(generation, backoffFirst);
+    const tracked: Promise<void> = loop.finally(() => {
+      if (this.connectPromise === tracked) {
+        this.connectPromise = undefined;
+      }
+    });
+    this.connectPromise = tracked;
+    return tracked;
+  }
+
+  private isLoopActive(generation: number): boolean {
+    return !this.manualClose && generation === this.loopGeneration;
+  }
+
+  private async runConnectLoop(generation: number, backoffFirst: boolean): Promise<void> {
+    let needsBackoff = backoffFirst;
+    let lastReason = "connection_closed";
+
+    while (true) {
+      if (!this.isLoopActive(generation)) {
+        throw new Error("WhatsApp connection was closed before it opened.");
+      }
+
+      if (needsBackoff) {
+        await this.waitBeforeReconnect(lastReason);
+        if (!this.isLoopActive(generation)) {
+          throw new Error("WhatsApp connection was closed before it opened.");
+        }
+      }
+
+      const outcome = await this.openSocketOnce(generation);
+
+      switch (outcome) {
+        case "open":
+          return;
+        case "restart_required":
+          // WhatsApp asks for an immediate restart right after linking; no backoff.
+          needsBackoff = false;
+          this.bus.emit("connection.reconnecting", {
+            sessionId: this.options.sessionId,
+            attempt: this.reconnectAttempts + 1,
+            delayMs: 0,
+          });
+          continue;
+        case "logged_out":
+          await this.handleLoggedOut();
+          throw new Error("WhatsApp session logged out.");
+        case "closed":
+          needsBackoff = true;
+          lastReason = "connection_closed";
+          continue;
+      }
+    }
+  }
+
+  private async waitBeforeReconnect(reason: string): Promise<void> {
+    const maxAttempts = this.options.reconnectMaxAttempts ?? DEFAULT_RECONNECT_MAX_ATTEMPTS;
+    if (this.reconnectAttempts >= maxAttempts) {
+      this.bus.emit("connection.failed", {
+        sessionId: this.options.sessionId,
+        attempts: this.reconnectAttempts,
+        reason,
+      });
+      throw new Error(
+        `Unable to reconnect to WhatsApp after ${this.reconnectAttempts} attempts (${reason}).`,
+      );
+    }
+
+    this.reconnectAttempts += 1;
+    const delayMs = computeReconnectDelay(this.reconnectAttempts, {
+      baseDelayMs: this.options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS,
+      maxDelayMs: this.options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS,
+    });
+
+    this.bus.emit("connection.reconnecting", {
+      sessionId: this.options.sessionId,
+      attempt: this.reconnectAttempts,
+      delayMs,
+    });
+
+    this.delayAbort = new AbortController();
+    await abortableDelay(delayMs, this.delayAbort.signal);
+    this.delayAbort = undefined;
+  }
+
+  private willReconnectAfter(reason: CloseReason): boolean {
+    if (this.manualClose || reason === "logged_out" || reason === "manual") {
+      return false;
+    }
+
+    if (reason === "restart_required") {
+      return true;
+    }
+
+    const maxAttempts = this.options.reconnectMaxAttempts ?? DEFAULT_RECONNECT_MAX_ATTEMPTS;
+    return this.reconnectAttempts < maxAttempts;
+  }
+
+  private async resolveWebVersion(): Promise<WAVersion | undefined> {
+    if (this.options.version) {
+      return this.options.version;
+    }
+
+    if (cachedWebVersion && Date.now() - cachedWebVersion.fetchedAt < VERSION_CACHE_TTL_MS) {
+      return cachedWebVersion.version;
+    }
+
+    const result = await withTimeoutFallback(
+      fetchLatestBerryWebVersion(),
+      VERSION_FETCH_TIMEOUT_MS,
+      undefined,
+    );
+
+    if (!result?.version) {
+      // Fall back to the version bundled with the transport.
+      return cachedWebVersion?.version;
+    }
+
+    if (result.isLatest) {
+      cachedWebVersion = { version: result.version as WAVersion, fetchedAt: Date.now() };
+    }
+
+    return result.version as WAVersion;
   }
 
   private assertCarouselCardType(payload: CarouselMessagePayload): void {
@@ -620,40 +853,88 @@ export class BerrySocket {
     };
   }
 
-  private async createSocketAndWaitUntilOpen(): Promise<"open" | "restart_required"> {
+  /**
+   * Creates one transport socket and resolves with how its first connection
+   * attempt ended. Closes that happen after the socket opened are handled by
+   * {@link handleCloseAfterOpen}, which starts a new connect loop if needed.
+   */
+  private async openSocketOnce(generation: number): Promise<ConnectOutcome> {
     const sessionDir = await this.ensureAuthDir();
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-    const { version } = await fetchLatestBerryWebVersion();
+    const version = await this.resolveWebVersion();
 
-    return new Promise<"open" | "restart_required">((resolve, reject) => {
-      const sock = makeWASocket({
-        version,
-        logger: this.logger,
-        auth: {
-          creds: state.creds,
-          keys: makeCacheableSignalKeyStore(state.keys, this.logger),
-        },
-        printQRInTerminal: false,
-        syncFullHistory: true,
-        markOnlineOnConnect: false,
-        emitOwnEvents: true,
-        msgRetryCounterCache: this.msgRetryCounterCache,
-        getMessage: async (key) => {
-          if (!key.id) {
-            return undefined;
+    if (!this.isLoopActive(generation)) {
+      return "closed";
+    }
+
+    return new Promise<ConnectOutcome>((resolveOutcome, rejectOutcome) => {
+      let settled = false;
+      const disposers: Array<() => void> = [];
+
+      let sock: WASocket;
+      try {
+        const createSocket = this.options.makeSocket ?? makeWASocket;
+        sock = createSocket({
+          ...(version ? { version } : {}),
+          logger: this.logger,
+          auth: {
+            creds: state.creds,
+            keys: makeCacheableSignalKeyStore(state.keys, this.logger),
+          },
+          printQRInTerminal: false,
+          syncFullHistory: this.options.syncFullHistory ?? false,
+          markOnlineOnConnect: false,
+          emitOwnEvents: true,
+          msgRetryCounterCache: this.msgRetryCounterCache,
+          getMessage: async (key) => (key.id ? this.getSentMessage(key.id) : undefined),
+        });
+      } catch (error) {
+        rejectOutcome(error);
+        return;
+      }
+
+      const context: SocketContext = {
+        sock,
+        generation,
+        opened: false,
+        disposed: false,
+        dispose: () => {
+          if (context.disposed) {
+            return;
           }
-
-          return this.sentMessages.get(key.id)?.message ?? undefined;
+          context.disposed = true;
+          for (const dispose of disposers.splice(0)) {
+            dispose();
+          }
         },
-      });
+        settle: (outcome) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolveOutcome(outcome);
+        },
+      };
 
+      this.current = context;
       this.sock = sock;
 
-      sock.ev.on("creds.update", () => {
-        void saveCreds();
+      const bind: SocketEventEmitter["on"] = (event, listener) => {
+        sock.ev.on(event, listener);
+        disposers.push(() => sock.ev.off(event, listener));
+      };
+
+      bind("creds.update", () => {
+        void saveCreds().catch((error: unknown) => {
+          this.logger.error({ err: error }, "failed to persist WhatsApp credentials");
+        });
       });
 
-      sock.ev.on("connection.update", (update) => {
+      bind("connection.update", (update) => {
+        if (context.disposed) {
+          return;
+        }
+
         if (update.qr) {
           this.bus.emit("qr", update.qr);
           this.bus.emit("auth.link", {
@@ -668,166 +949,234 @@ export class BerrySocket {
         }
 
         if (update.connection === "open") {
+          context.opened = true;
+          // Release the connect lock synchronously so a close that arrives right
+          // after "open" can start a fresh reconnect loop.
+          this.connectPromise = undefined;
           this.connected = true;
           this.reconnectAttempts = 0;
           this.bus.emit("connection.open", {
             sessionId: this.options.sessionId,
             connectedAt: new Date().toISOString(),
           });
-          resolve("open");
+          context.settle("open");
           return;
         }
 
         if (update.connection === "close") {
-          this.connected = false;
-          const statusCode = getStatusCode(update.lastDisconnect?.error);
-          const reason =
-            statusCode === DisconnectReason.loggedOut
-              ? "logged_out"
-              : statusCode === DisconnectReason.restartRequired
-                ? "restart_required"
-                : "connection_closed";
-
-          this.bus.emit("connection.close", {
-            sessionId: this.options.sessionId,
-            disconnectedAt: new Date().toISOString(),
-            reason,
-          });
-
-          if (statusCode === DisconnectReason.loggedOut) {
-            reject(new Error("WhatsApp session logged out."));
-            return;
-          }
-
-          if (statusCode === DisconnectReason.restartRequired) {
-            resolve("restart_required");
-            return;
-          }
-
-          if (!this.manualClose) {
-            this.scheduleReconnect();
-          }
+          this.handleSocketClose(context, update.lastDisconnect?.error);
         }
       });
 
-      sock.ev.on("messages.upsert", ({ messages, type }) => {
-        for (const message of messages) {
-          const normalized = normalizeIncomingMessage(message);
-          if (!normalized) {
-            continue;
-          }
-
-          if (!message.key.fromMe && type === "notify") {
-            this.bus.emit("message.received", normalized);
-          }
-        }
-      });
-
-      sock.ev.on("messages.update", (updates) => {
-        for (const item of updates) {
-          const ack: MessageAck = {
-            messageId: item.key.id ?? "",
-            remoteJid: item.key.remoteJid ?? "",
-            ack: ackFromWebMessageStatus(item.update.status),
-            updatedAt: new Date().toISOString(),
-          };
-          this.bus.emit("message.ack", ack);
-        }
-      });
-
-      sock.ev.on("message-receipt.update", (receipts) => {
-        for (const receipt of receipts) {
-          this.bus.emit("message.ack", {
-            messageId: receipt.key.id ?? "",
-            remoteJid: receipt.key.remoteJid ?? "",
-            ack: receipt.receipt.readTimestamp ? "read" : "delivered",
-            updatedAt: new Date().toISOString(),
-          });
-        }
-      });
-
-      sock.ev.on("presence.update", ({ id, presences }) => {
-        for (const presence of Object.values(presences)) {
-          const payload: PresenceRecord = {
-            id,
-            status: (presence.lastKnownPresence as PresenceRecord["status"]) ?? "available",
-            lastSeenAt:
-              typeof presence.lastSeen === "number"
-                ? new Date(presence.lastSeen * 1000).toISOString()
-                : undefined,
-          };
-          this.bus.emit("presence.update", payload);
-        }
-      });
-
-      sock.ev.on("chats.update", (chats) => {
-        this.bus.emit(
-          "chats.update",
-          chats.map((chat) => toChatRecord(chat as unknown as Record<string, unknown>)),
-        );
-      });
-
-      sock.ev.on("contacts.upsert", (contacts) => {
-        this.bus.emit(
-          "sync.contacts",
-          contacts.map((contact) => toContactRecord(contact as unknown as Record<string, unknown>)),
-        );
-      });
-
-      sock.ev.on("groups.upsert", (groups) => {
-        this.bus.emit(
-          "sync.groups",
-          groups.map((group) => toGroupRecord(group as unknown as Record<string, unknown>)),
-        );
-      });
-
-      sock.ev.on("messaging-history.set", ({ chats, contacts, messages }) => {
-        const incomingMessages = messages
-          .map((message) => normalizeIncomingMessage(message))
-          .filter((message): message is IncomingMessage => !!message);
-
-        const payload: SyncBundle = {
-          contacts: contacts.map((contact) =>
-            toContactRecord(contact as unknown as Record<string, unknown>),
-          ),
-          chats: chats.map((chat) => toChatRecord(chat as unknown as Record<string, unknown>)),
-          groups: [],
-          messages: incomingMessages,
-        };
-
-        this.bus.emit("sync.history", payload);
-        this.bus.emit("sync.messages", incomingMessages);
-      });
+      this.bindMessageEvents(bind);
     });
   }
 
-  private scheduleReconnect(): void {
-    const maxAttempts = this.options.reconnectMaxAttempts ?? 10;
-    if (this.reconnectAttempts >= maxAttempts) {
+  private handleSocketClose(context: SocketContext, error: unknown): void {
+    const statusCode = getDisconnectStatusCode(error, DisconnectReason.restartRequired);
+    const reason: CloseReason =
+      statusCode === DisconnectReason.loggedOut
+        ? "logged_out"
+        : statusCode === DisconnectReason.restartRequired
+          ? "restart_required"
+          : "connection_closed";
+
+    const wasOpen = context.opened;
+    context.dispose();
+
+    if (this.current === context) {
+      this.current = undefined;
+      this.sock = undefined;
+      this.connected = false;
+    }
+
+    this.bus.emit("connection.close", {
+      sessionId: this.options.sessionId,
+      disconnectedAt: new Date().toISOString(),
+      reason,
+      statusCode,
+      willReconnect: this.willReconnectAfter(reason),
+    });
+
+    const outcome: ConnectOutcome =
+      reason === "logged_out" ? "logged_out" : reason === "restart_required" ? "restart_required" : "closed";
+
+    if (!wasOpen) {
+      context.settle(outcome);
       return;
     }
 
-    this.reconnectAttempts += 1;
-    const delayMs = (this.options.reconnectDelayMs ?? 3_000) * this.reconnectAttempts;
-    this.bus.emit("connection.reconnecting", {
-      sessionId: this.options.sessionId,
-      attempt: this.reconnectAttempts,
-      delayMs,
+    this.handleCloseAfterOpen(context.generation, outcome);
+  }
+
+  private handleCloseAfterOpen(generation: number, outcome: ConnectOutcome): void {
+    if (outcome === "logged_out") {
+      const intentional = this.manualClose;
+      void this.handleLoggedOut().finally(() => {
+        if (!intentional) {
+          this.bus.emit("protocol.error", {
+            sessionId: this.options.sessionId,
+            error: "WhatsApp session logged out.",
+          });
+        }
+      });
+      return;
+    }
+
+    if (!this.isLoopActive(generation) || this.connectPromise) {
+      return;
+    }
+
+    this.startConnectLoop(outcome !== "restart_required").catch((error: unknown) => {
+      if (!this.isLoopActive(generation)) {
+        return; // stopped by disconnect()/logout(), not a failure
+      }
+
+      this.bus.emit("protocol.error", {
+        sessionId: this.options.sessionId,
+        error: (error as Error).message,
+      });
+    });
+  }
+
+  private async handleLoggedOut(): Promise<void> {
+    this.sentMessages.clear();
+    this.retryCounterCache.clear();
+
+    if (this.options.clearAuthOnLogout === false) {
+      return;
+    }
+
+    await this.clearAuthState();
+  }
+
+  private async clearAuthState(): Promise<void> {
+    const sessionDir = this.authFolder ?? this.resolveSessionDir();
+    try {
+      await rm(sessionDir, { recursive: true, force: true });
+      this.logger.info({ sessionDir }, "cleared WhatsApp auth state after logout");
+    } catch (error) {
+      this.logger.warn({ err: error, sessionDir }, "failed to clear WhatsApp auth state");
+    }
+  }
+
+  private bindMessageEvents(bind: SocketEventEmitter["on"]): void {
+    bind("messages.upsert", ({ messages, type }) => {
+      for (const message of messages) {
+        if (message.key.fromMe || type !== "notify") {
+          continue;
+        }
+
+        const normalized = normalizeIncomingMessage(message);
+        if (normalized) {
+          this.bus.emit("message.received", normalized);
+        }
+      }
     });
 
-    this.reconnectTimer = setTimeout(() => {
-      void this.connect().catch((error) => {
-        this.bus.emit("protocol.error", {
-          sessionId: this.options.sessionId,
-          error: (error as Error).message,
+    bind("messages.update", (updates) => {
+      for (const item of updates) {
+        // Only status changes are acks; edits, reactions, stub updates etc. are not.
+        if (item.update.status === undefined || item.update.status === null) {
+          continue;
+        }
+
+        const ack: MessageAck = {
+          messageId: item.key.id ?? "",
+          remoteJid: item.key.remoteJid ?? "",
+          ack: ackFromWebMessageStatus(item.update.status),
+          updatedAt: new Date().toISOString(),
+        };
+        this.bus.emit("message.ack", ack);
+      }
+    });
+
+    bind("message-receipt.update", (receipts) => {
+      for (const receipt of receipts) {
+        const hasRead = Boolean(receipt.receipt.readTimestamp || receipt.receipt.playedTimestamp);
+        const hasDelivery = Boolean(receipt.receipt.receiptTimestamp);
+        if (!hasRead && !hasDelivery) {
+          continue;
+        }
+
+        this.bus.emit("message.ack", {
+          messageId: receipt.key.id ?? "",
+          remoteJid: receipt.key.remoteJid ?? "",
+          ack: hasRead ? "read" : "delivered",
+          updatedAt: new Date().toISOString(),
         });
-      });
-    }, delayMs);
+      }
+    });
+
+    bind("presence.update", ({ id, presences }) => {
+      for (const presence of Object.values(presences)) {
+        const payload: PresenceRecord = {
+          id,
+          status: (presence.lastKnownPresence as PresenceRecord["status"]) ?? "available",
+          lastSeenAt:
+            typeof presence.lastSeen === "number"
+              ? new Date(presence.lastSeen * 1000).toISOString()
+              : undefined,
+        };
+        this.bus.emit("presence.update", payload);
+      }
+    });
+
+    bind("chats.update", (chats) => {
+      this.bus.emit(
+        "chats.update",
+        chats.map((chat) => toChatRecord(chat as unknown as Record<string, unknown>)),
+      );
+    });
+
+    bind("contacts.upsert", (contacts) => {
+      this.bus.emit(
+        "sync.contacts",
+        contacts.map((contact) => toContactRecord(contact as unknown as Record<string, unknown>)),
+      );
+    });
+
+    bind("groups.upsert", (groups) => {
+      this.bus.emit(
+        "sync.groups",
+        groups.map((group) => toGroupRecord(group as unknown as Record<string, unknown>)),
+      );
+    });
+
+    bind("messaging-history.set", ({ chats, contacts, messages }) => {
+      const incomingMessages = messages
+        .map((message) => normalizeIncomingMessage(message))
+        .filter((message): message is IncomingMessage => !!message);
+
+      const payload: SyncBundle = {
+        contacts: contacts.map((contact) =>
+          toContactRecord(contact as unknown as Record<string, unknown>),
+        ),
+        chats: chats.map((chat) => toChatRecord(chat as unknown as Record<string, unknown>)),
+        groups: [],
+        messages: incomingMessages,
+      };
+
+      this.bus.emit("sync.history", payload);
+      this.bus.emit("sync.messages", incomingMessages);
+    });
+  }
+
+  private resolveSessionDir(): string {
+    const baseFolder = resolve(this.options.authFolder ?? join(process.cwd(), ".berry-sessions"));
+    const sessionDir = resolve(baseFolder, this.options.sessionId);
+
+    if (!this.options.sessionId.trim() || !sessionDir.startsWith(baseFolder + sep)) {
+      throw new Error(
+        `Invalid sessionId "${this.options.sessionId}": it must be a plain folder name inside the auth folder.`,
+      );
+    }
+
+    return sessionDir;
   }
 
   private async ensureAuthDir(): Promise<string> {
-    const baseFolder = this.options.authFolder ?? join(process.cwd(), ".berry-sessions");
-    const sessionDir = join(baseFolder, this.options.sessionId);
+    const sessionDir = this.resolveSessionDir();
     await mkdir(sessionDir, { recursive: true });
     this.authFolder = sessionDir;
     return sessionDir;
