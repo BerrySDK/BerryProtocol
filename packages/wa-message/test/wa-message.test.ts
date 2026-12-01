@@ -96,22 +96,13 @@ describe("button builders", () => {
     );
   });
 
-  it("wraps messages with a copy button in viewOnce, leaving reply/url buttons unwrapped", () => {
+  it("keeps native flow buttons unwrapped (validated format)", () => {
     const copy = buttonsPayloadToNativeFlowInteractiveContent({
-      text: "Código",
-      buttons: [{ id: "c", title: "Copiar", kind: "copy_code", code: "123" }],
-    }) as { viewOnceMessage?: { message: { interactiveMessage: proto.Message.IInteractiveMessage } } };
-    assert.equal(copy.viewOnceMessage?.message.interactiveMessage.nativeFlowMessage?.buttons?.[0].name, "cta_copy");
-
-    const reply = buttonsPayloadToNativeFlowInteractiveContent({
-      text: "Oi",
-      buttons: [
-        { id: "a", title: "A" },
-        { id: "u", title: "Site", kind: "cta_url", url: "https://x.dev" },
-      ],
-    }) as { viewOnceMessage?: unknown; interactiveMessage?: unknown };
-    assert.equal(reply.viewOnceMessage, undefined);
-    assert.ok(reply.interactiveMessage);
+      text: "Cupom",
+      buttons: [{ id: "c", title: "Copiar", kind: "copy_code", code: "BERRY10" }],
+    }) as { viewOnceMessage?: unknown; interactiveMessage?: proto.Message.IInteractiveMessage };
+    assert.equal(copy.viewOnceMessage, undefined);
+    assert.equal(copy.interactiveMessage?.nativeFlowMessage?.buttons?.[0].name, "cta_copy");
   });
 
   it("maps copy and url buttons", () => {

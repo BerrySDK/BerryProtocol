@@ -323,112 +323,47 @@ const interactive = (text, buttons, extra = {}) => ({
   },
 });
 
-const viewOnce = (message) => ({ viewOnceMessage: { message } });
-
-const copyButton = (withId = false) => ({
+const copyButton = (code, displayText = "Copiar") => ({
   name: "cta_copy",
-  buttonParamsJson: JSON.stringify({
-    display_text: "Copiar código",
-    ...(withId ? { id: "copiar_codigo" } : {}),
-    copy_code: "482913",
-  }),
+  buttonParamsJson: JSON.stringify({ display_text: displayText, copy_code: code }),
 });
 
-const mixedButtons = [
-  { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "✅ Recebi", id: "misto_ok" }) },
-  {
-    name: "cta_url",
-    buttonParamsJson: JSON.stringify({
-      display_text: "Site",
-      url: "https://www.npmjs.com/package/berryprotocol",
-      merchant_url: "https://www.npmjs.com/package/berryprotocol",
-    }),
-  },
-  { name: "cta_copy", buttonParamsJson: JSON.stringify({ display_text: "Copiar PIX", copy_code: "berry@pix.exemplo" }) },
-];
+const replyButton = (title, id) => ({
+  name: "quick_reply",
+  buttonParamsJson: JSON.stringify({ display_text: title, id }),
+});
 
-const legacyButtons = (code) => ({
-  buttonsMessage: {
-    contentText: `Variante ${code}: botões legados`,
-    footerText: "BerryProtocol • variante",
-    buttons: [
-      { buttonId: `legado_${code}_1`, buttonText: { displayText: "Legado 1" }, type: 1 },
-      { buttonId: `legado_${code}_2`, buttonText: { displayText: "Legado 2" }, type: 1 },
-    ],
-    headerType: 1,
-  },
+const urlButton = (title, url) => ({
+  name: "cta_url",
+  buttonParamsJson: JSON.stringify({ display_text: title, url, merchant_url: url }),
 });
 
 /**
- * Formatos alternativos das mensagens que falharam (04, 06, 13 e 15). Cada
- * mensagem traz um código (4A, 4B...) para dizer qual apareceu no celular.
- * A = formato antigo (falhou), B = nova correção padrão, C/D = alternativas.
+ * Variantes do botão de copiar. Todas usam o MESMO formato de mensagem (o que
+ * já funcionou com "BERRY10"); muda só o conteúdo do código, para descobrir
+ * quais códigos o WhatsApp bloqueia. Cada mensagem traz um código (C1, C2...).
  */
+const copyVariant = (code, label, copyCode, extraButtons = []) => ({
+  name: `${code} ${label}`,
+  run: (client, jid) =>
+    client.relayRaw(
+      jid,
+      interactive(`Variante ${code}: ${label}\nCódigo: ${copyCode}`, [copyButton(copyCode), ...extraButtons]),
+      { additionalNodes: bizNode() },
+    ),
+});
+
 export const buildVariantPlan = () => [
-  {
-    name: "4A copiar, sem embrulho (formato antigo)",
-    run: (client, jid) => client.relayRaw(jid, interactive("Variante 4A: copiar código", [copyButton()]), { additionalNodes: bizNode() }),
-  },
-  {
-    name: "4B copiar, viewOnce (nova correção)",
-    run: (client, jid) =>
-      client.sendCopyButton(jid, { text: "Variante 4B: copiar código", code: "482913", buttonText: "Copiar código" }),
-  },
-  {
-    name: "4C copiar, viewOnce + id + cabeçalho",
-    run: (client, jid) =>
-      client.relayRaw(
-        jid,
-        viewOnce(interactive("Variante 4C: copiar código", [copyButton(true)], { header: { title: "Código", hasMediaAttachment: false } })),
-        { additionalNodes: bizNode() },
-      ),
-  },
-  {
-    name: "4D copiar, sem embrulho + id",
-    run: (client, jid) => client.relayRaw(jid, interactive("Variante 4D: copiar código", [copyButton(true)]), { additionalNodes: bizNode() }),
-  },
-  {
-    name: "6A mistos, sem embrulho (formato antigo)",
-    run: (client, jid) => client.relayRaw(jid, interactive("Variante 6A: botões mistos", mixedButtons), { additionalNodes: bizNode() }),
-  },
-  {
-    name: "6B mistos, viewOnce (nova correção)",
-    run: (client, jid) =>
-      client.sendButtons(jid, {
-        text: "Variante 6B: botões mistos",
-        footer: "BerryProtocol • variante",
-        buttons: [
-          { id: "misto_ok", title: "✅ Recebi" },
-          { id: "misto_site", title: "Site", kind: "cta_url", url: "https://www.npmjs.com/package/berryprotocol" },
-          { id: "misto_pix", title: "Copiar PIX", kind: "copy_code", code: "berry@pix.exemplo" },
-        ],
-      }),
-  },
-  {
-    name: "13 reação (correção: fromMe automático)",
-    run: async (client, jid) => {
-      const target = await client.sendText(jid, "Variante 13: esta mensagem deve ganhar uma reação 🍇");
-      return client.sendReaction(jid, "🍇", target.id);
-    },
-  },
-  {
-    name: "15A legados, sem nó biz (formato antigo)",
-    run: (client, jid) => client.relayRaw(jid, legacyButtons("15A")),
-  },
-  {
-    name: "15B legados + nó biz (nova correção)",
-    run: (client, jid) =>
-      client.sendLegacyButtons(jid, {
-        text: "Variante 15B: botões legados",
-        footer: "BerryProtocol • variante",
-        buttons: [
-          { id: "legado_15B_1", title: "Legado 1" },
-          { id: "legado_15B_2", title: "Legado 2" },
-        ],
-      }),
-  },
-  {
-    name: "15C legados, viewOnce + nó biz",
-    run: (client, jid) => client.relayRaw(jid, viewOnce(legacyButtons("15C")), { additionalNodes: bizNode() }),
-  },
+  copyVariant("C1", "letras e números (já funcionou)", "BERRY10"),
+  copyVariant("C2", "só números (código OTP)", "482913"),
+  copyVariant("C3", "números com espaço", "482 913"),
+  copyVariant("C4", "números com hífen", "482-913"),
+  copyVariant("C5", "letras + números longos", "BERRY482913"),
+  copyVariant("C6", "chave PIX tipo e-mail", "berry@pix.exemplo"),
+  copyVariant("C7", "chave PIX aleatória", "7f3c9a2e-41b8-4d6f-9c0e-2b5a8d1f6e34"),
+  copyVariant("C8", "cupom + resposta rápida", "BERRY10", [replyButton("✅ Recebi", "c8_ok")]),
+  copyVariant("C9", "cupom + link + resposta", "BERRY10", [
+    replyButton("✅ Recebi", "c9_ok"),
+    urlButton("Site", "https://www.npmjs.com/package/berryprotocol"),
+  ]),
 ];

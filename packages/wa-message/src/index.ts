@@ -312,20 +312,13 @@ export const wrapInViewOnce = (content: Record<string, unknown>): Record<string,
 });
 
 /**
- * Native-flow buttons. `cta_copy` only renders inside viewOnceMessage (it
- * already worked inside carousels, which are wrapped, but not unwrapped), so
- * messages containing a copy button are wrapped; quick_reply / cta_url stay
- * unwrapped because that format is validated as working.
+ * Native-flow buttons (quick_reply, cta_url, cta_copy), sent unwrapped — the
+ * format validated on real devices. Wrapping cta_copy in viewOnceMessage did
+ * not help in device tests, so it is not done.
  */
 export const buttonsPayloadToNativeFlowInteractiveContent = (
   buttons: ButtonsPayload,
-): Record<string, unknown> => {
-  const content = buttonsPayloadToUnwrappedNativeFlowContent(buttons);
-  const hasCopyButton = buttons.buttons.some(
-    (button, index) => carouselButtonToNativeFlowButton(button, index).name === "cta_copy",
-  );
-  return hasCopyButton ? wrapInViewOnce(content) : content;
-};
+): Record<string, unknown> => buttonsPayloadToUnwrappedNativeFlowContent(buttons);
 
 const buttonsPayloadToUnwrappedNativeFlowContent = (
   buttons: ButtonsPayload,
