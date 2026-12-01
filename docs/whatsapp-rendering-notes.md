@@ -153,11 +153,32 @@ buttonsMessage: proto.Message.ButtonsMessage.fromObject({
 })
 ```
 
+### Retried messages lost the biz node (root cause of "random" drops)
+
+Status: fixed in the vendored transport
+
+When the recipient device cannot decrypt a message (common right after a
+Signal session is re-created: `Closing session ... pendingPreKey` in the
+logs), it sends a retry receipt and the transport re-sends the message from
+`sendMessagesAgain` via `relayMessage(jid, msg, { messageId })` — **without
+`additionalNodes`**. Text survives, but every interactive message re-sent
+that way lacked the `<biz>` node and was silently dropped by the client.
+
+This made the same payload render in one run and vanish in the next. The
+vendored `relayMessage` (`packages/transport/vendor/lib/Socket/messages-send.js`)
+now derives the `<biz>` node from the content (`berryInteractiveBizNode`) when
+the caller did not pass one, so first sends and retries carry it.
+
 ### Copy code buttons
 
-Status: working **only with a header**
+Status: working; header requirement **unconfirmed** (see note below)
 
 Berry copy-code buttons render through the same native-flow interactive path used for reply buttons, with the native button name `cta_copy`, **but current clients drop the whole message when it has no `header`**.
+
+> Note: the table below was collected before the retry/biz-node fix above.
+> Some "not shown" results may have been retried messages that lost the biz
+> node rather than a header requirement. Berry keeps adding a header to
+> copy-button messages until a post-fix test (variant F0) settles it.
 
 Device test (December 2026), same session and recipient:
 

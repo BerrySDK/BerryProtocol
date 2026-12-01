@@ -376,7 +376,21 @@ export const buildVariantPlan = () => {
     }),
   };
 
+  const noHeader = {
+    name: "F0 sem cabeçalho (testa se o cabeçalho é mesmo obrigatório)",
+    run: (client, jid) =>
+      client.relayRaw(jid, {
+        messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+        interactiveMessage: {
+          body: { text: "Variante F0: sem cabeçalho" },
+          footer: { text: base.footer },
+          nativeFlowMessage: { buttons: [copyButton(base.code, base.display)], messageParamsJson: "", messageVersion: 1 },
+        },
+      }),
+  };
+
   return [
+    noHeader,
     variant("F1", "controle, igual ao H1 (deve chegar)"),
     variant("F2", "copia 482913 (só números)", { code: "482913" }),
     variant("F3", "copia 482-913 (com hífen)", { code: "482-913" }),

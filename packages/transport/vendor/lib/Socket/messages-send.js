@@ -10,6 +10,45 @@ import { buildMergedTcTokenIndexWrite, isTcTokenExpired, resolveIssuanceJid, res
 import { areJidsSameUser, getBinaryNodeChild, getBinaryNodeChildren, isHostedLidUser, isHostedPnUser, isJidBot, isJidGroup, isJidMetaAI, isLidUser, isPnUser, jidDecode, jidEncode, jidNormalizedUser, PSA_WID, S_WHATSAPP_NET } from '../WABinary/index.js';
 import { USyncQuery, USyncUser } from '../WAUSync/index.js';
 import { makeNewsletterSocket } from './newsletter.js';
+// BerryProtocol patch: interactive messages (native-flow buttons, lists,
+// carousels, legacy buttons) are dropped by WhatsApp clients unless the stanza
+// carries a <biz> node. Callers pass it explicitly, but the internal retry path
+// (sendMessagesAgain -> relayMessage) re-sends messages without it, so
+// retried interactive messages vanished. Derive it from the content instead.
+const BERRY_NATIVE_FLOW_BIZ_NODE = {
+    tag: 'biz',
+    attrs: {},
+    content: [{
+            tag: 'interactive',
+            attrs: { type: 'native_flow', v: '1' },
+            content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
+        }]
+};
+const BERRY_LIST_BIZ_NODE = {
+    tag: 'biz',
+    attrs: {},
+    content: [{ tag: 'list', attrs: { type: 'product_list', v: '2' } }]
+};
+export const berryInteractiveBizNode = (message) => {
+    const content = normalizeMessageContent(message);
+    if (!content) {
+        return undefined;
+    }
+    if (content.interactiveMessage?.nativeFlowMessage || content.interactiveMessage?.carouselMessage || content.buttonsMessage) {
+        return BERRY_NATIVE_FLOW_BIZ_NODE;
+    }
+    if (content.listMessage) {
+        return BERRY_LIST_BIZ_NODE;
+    }
+    return undefined;
+};
+const berryWithInteractiveBizNode = (message, additionalNodes) => {
+    if (additionalNodes?.some(node => node?.tag === 'biz')) {
+        return additionalNodes;
+    }
+    const bizNode = berryInteractiveBizNode(message);
+    return bizNode ? [...(additionalNodes || []), bizNode] : additionalNodes;
+};
 const BIZ_BOT_SUPPORT_PAYLOAD = '{}';
 const decodeRequiredJid = (jid, context) => {
     const decoded = jidDecode(jid);
@@ -434,6 +473,7 @@ export const makeMessagesSocket = (config) => {
         return { nodes, shouldIncludeDeviceIdentity };
     };
     const relayMessage = async (jid, message, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList }) => {
+        additionalNodes = berryWithInteractiveBizNode(message, additionalNodes);
         const meId = assertMeId(authState.creds);
         const meLid = authState.creds.me?.lid;
         const isRetryResend = Boolean(participant?.jid);
