@@ -153,7 +153,7 @@ buttonsMessage: proto.Message.ButtonsMessage.fromObject({
 })
 ```
 
-### Retried messages lost the biz node (root cause of "random" drops)
+### Retried messages lost the biz node
 
 Status: fixed in the vendored transport
 
@@ -164,37 +164,37 @@ logs), it sends a retry receipt and the transport re-sends the message from
 `additionalNodes`**. Text survives, but every interactive message re-sent
 that way lacked the `<biz>` node and was silently dropped by the client.
 
-This made the same payload render in one run and vanish in the next. The
+This can make the same payload render in one run and vanish in the next (not confirmed as the cause of the drops seen in testing; the copy-button rule below was). The
 vendored `relayMessage` (`packages/transport/vendor/lib/Socket/messages-send.js`)
 now derives the `<biz>` node from the content (`berryInteractiveBizNode`) when
 the caller did not pass one, so first sends and retries carry it.
 
 ### Copy code buttons
 
-Status: working; header requirement **unconfirmed** (see note below)
+Status: working **only with an image header**
 
-Berry copy-code buttons render through the same native-flow interactive path used for reply buttons, with the native button name `cta_copy`, **but current clients drop the whole message when it has no `header`**.
+Diagnostic run (December 2026), 16 messages sent in one session with text,
+image and poll controls, read on the recipient phone:
 
-> Note: the table below was collected before the retry/biz-node fix above.
-> Some "not shown" results may have been retried messages that lost the biz
-> node rather than a header requirement. Berry keeps adding a header to
-> copy-button messages until a post-fix test (variant F0) settles it.
-
-Device test (December 2026), same session and recipient:
-
-| Message | Header | Result |
+| Code | Message | Shown |
 | --- | --- | --- |
-| `cta_copy` alone, any code (`BERRY10`, `482913`, PIX keys...) | none | not shown |
-| `cta_copy` + `quick_reply` / `cta_url` | none | not shown |
-| `cta_copy` wrapped in `viewOnceMessage` | none | not shown |
-| `cta_copy` with `header: { title }` | text | **shown** |
-| `cta_copy` with an image header | image | **shown** |
-| `cta_copy` inside a carousel card (cards always have a header) | image | **shown** |
-| `quick_reply` / `cta_url` without header | none | shown |
+| D04-D07 | reply buttons, URL button, list, carousel without copy | yes |
+| D08 | `cta_copy` inside a carousel card (card has an image header) | **yes** |
+| D09 | `cta_copy`, no header | no |
+| D10 | `cta_copy` + text-only header | no |
+| D11 | `cta_copy` + **image** header | **yes** |
+| D12 | `cta_copy` + reply button + text-only header | no |
+| D13 | numeric code (`482913`) + text-only header | no |
+| D14 | text-only header + `viewOnceMessage` wrapper | no |
+| D15 | legacy `buttonsMessage` (with biz node) | yes |
 
-The header title must be plain text: a copy-button message whose generated title was `3️⃣ Código de verificação` was dropped, while `Cupom de desconto` rendered. Berry strips emoji, markdown and line breaks from header titles (`sanitizeHeaderText`, max 60 characters).
-
-Berry therefore adds a header automatically when a message has a copy button and none was given (`ensureHeaderForCopyButtons` in `packages/wa-message`): the first line of a multi-line text becomes the title, otherwise the footer or the button label. Pass `header` explicitly to control it.
+Conclusion: the copied code, the wrapper and the other buttons do not
+matter — the header needs an image. Berry adds one automatically
+(`copyButtonHeaderImage`, a neutral banner by default, configurable or
+disabled) and a plain-text header title (`ensureHeaderForCopyButtons`,
+`sanitizeHeaderText`). Earlier single-hypothesis rounds gave contradictory
+results, which is why the diagnostic mode (`testar-todas-interativas.cmd
+<number> --diagnostico`) exists.
 
 Working builder:
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BerryEventBus } from "@berrysdk/events";
 import pino from "pino";
-import { BerrySocket, createEncodedMessageStore } from "../src/index.js";
+import { BerrySocket, createEncodedMessageStore, type SocketOptions } from "../src/index.js";
 
 const silentLogger = pino({ level: "silent" });
 
@@ -13,6 +13,7 @@ const withFakeTransport = (socket: BerrySocket) => {
   const relayed: Relayed[] = [];
   const fake = {
     user: { id: "5511900000000:1@s.whatsapp.net" },
+    waUploadToServer: async () => ({ mediaUrl: "https://mmg.whatsapp.net/x", directPath: "/v/t62/x" }),
     relayMessage: async (jid: string, message: unknown, options: Relayed["options"]) => {
       relayed.push({ jid, message, options });
       return options.messageId;
@@ -58,6 +59,28 @@ describe("BerrySocket retry cache", () => {
     const relayed = withFakeTransport(socket);
     await socket.sendLegacyButtonsMessage("5511999999999@s.whatsapp.net", { text: "Oi", buttons: [{ id: "1", title: "Um" }] });
     assert.equal((relayed[0].options.additionalNodes?.[0] as { tag: string }).tag, "biz");
+  });
+
+  it("gives copy-button messages an image header (WhatsApp hides them otherwise)", async () => {
+    type Interactive = { interactiveMessage?: { header?: { imageMessage?: unknown; hasMediaAttachment?: boolean; title?: string } } };
+    const send = async (options: Partial<SocketOptions>, buttons: Parameters<BerrySocket["sendReplyButtonsMessage"]>[1]) => {
+      const socket = new BerrySocket({ sessionId: "test", logger: silentLogger, ...options }, new BerryEventBus());
+      const relayed = withFakeTransport(socket);
+      await socket.sendReplyButtonsMessage("5511999999999@s.whatsapp.net", buttons);
+      return (relayed[0].message as Interactive).interactiveMessage?.header;
+    };
+    const copy = { id: "c", title: "Copiar", kind: "copy_code" as const, code: "482913" };
+
+    const withCopy = await send({}, { text: "Código\nSeu código", buttons: [copy] });
+    assert.ok(withCopy?.imageMessage, "default banner added");
+    assert.equal(withCopy?.hasMediaAttachment, true);
+    assert.equal(withCopy?.title, "Código");
+
+    const disabled = await send({ copyButtonHeaderImage: false }, { text: "x", buttons: [copy] });
+    assert.equal(disabled?.imageMessage, undefined);
+
+    const replyOnly = await send({}, { text: "x", buttons: [{ id: "r", title: "R" }] });
+    assert.ok(!replyOnly?.imageMessage, "no image for buttons without copy");
   });
 
   it("knows which messages it sent (used for reaction authorship)", async () => {

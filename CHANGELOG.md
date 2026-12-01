@@ -6,9 +6,9 @@ All notable changes to this public repository will be documented here.
 
 ### Fixed (validated on a real device)
 
-- interactive messages (buttons, lists, carousels) vanished at random: when the recipient asked for a re-send (retry receipt), the transport re-sent them without the `<biz>` node WhatsApp requires. The vendored `relayMessage` now adds that node from the message content, so retries carry it too
+- when the recipient asks for a re-send (retry receipt), the transport re-sent interactive messages (buttons, lists, carousels) without the `<biz>` node WhatsApp requires, so they could vanish. The vendored `relayMessage` now adds that node from the message content, so retries carry it too
 
-- copy-code (`cta_copy`) buttons were dropped by WhatsApp unless the message had a header; Berry now adds one automatically (first line of the text, or the footer/button label). Button messages also accept an explicit `header` with title and/or image; header titles are sanitized (no emoji, markdown or line breaks, max 60 characters), since WhatsApp drops messages whose header title has emoji
+- copy-code (`cta_copy`) buttons are only shown by WhatsApp when the message header has an image (confirmed by a 16-message diagnostic run). Messages with a copy button and no header image now get one automatically (`copyButtonHeaderImage`: neutral banner by default, your own image, or `false`). Button messages accept an explicit `header` with title and/or image; header titles are sanitized (no emoji, markdown or line breaks, max 60 characters)
 - reactions to this session's own messages were ignored because `fromMe` was missing; it is now detected automatically
 - legacy `buttonsMessage` is relayed with the `biz` node current clients require
 
@@ -23,7 +23,7 @@ All notable changes to this public repository will be documented here.
 - options `rejectCalls`, `autoReadMessages`, `alwaysOnline`, toggleable at runtime with `client.setBehavior()`
 - anti-ban pacing queue (`rateLimit`): per-minute budget, per-chat gap, jitter and optional "typing…" simulation, on by default
 - media can be given as `base64`; downloads now fail on HTTP errors instead of sending an error page as media
-- `testar-todas-interativas.cmd`: QR login + every interactive message type sent to a test number, with replies and poll votes printed live
+- `testar-todas-interativas.cmd`: QR login + every interactive message type sent to a test number, with replies and poll votes printed live; `--diagnostico` records delivery/read/retry receipts per message and writes a report
 
 ### Added (BerryAPI)
 

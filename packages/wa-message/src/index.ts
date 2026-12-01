@@ -329,18 +329,19 @@ export const sanitizeHeaderText = (text: string): string =>
     .slice(0, MAX_HEADER_TEXT_LENGTH)
     .trim();
 
+/** True when any of the buttons is a copy-code (cta_copy) button. */
+export const hasCopyButton = (buttons: ButtonsPayload): boolean =>
+  buttons.buttons.some((button, index) => carouselButtonToNativeFlowButton(button, index).name === "cta_copy");
+
 /**
- * WhatsApp only renders `cta_copy` when the interactive message has a header
- * (validated on devices: every copy button without a header was dropped, the
- * same message with just a title header rendered). When a copy button is
- * present and no header was given, one is derived: the first line of a
- * multi-line text becomes the title, otherwise the footer or button label.
+ * WhatsApp only renders `cta_copy` in messages whose header has an IMAGE
+ * (validated on a device in one diagnostic run: copy + image header and copy
+ * inside a carousel card rendered; no header or a text-only header were
+ * dropped). The socket adds the image; this adds the header title shown with
+ * it: the first line of a multi-line text, otherwise the footer or label.
  */
 export const ensureHeaderForCopyButtons = (buttons: ButtonsPayload): ButtonsPayload => {
-  const hasCopyButton = buttons.buttons.some(
-    (button, index) => carouselButtonToNativeFlowButton(button, index).name === "cta_copy",
-  );
-  if (!hasCopyButton || buttons.header?.title || buttons.header?.subtitle || buttons.header?.image) {
+  if (!hasCopyButton(buttons) || buttons.header?.title || buttons.header?.subtitle) {
     return buttons;
   }
 

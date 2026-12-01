@@ -80,6 +80,11 @@ export interface BerryClientOptions {
    * Default: 40/min, 800ms per chat, 300ms jitter, no typing simulation.
    */
   rateLimit?: SendRateLimitOptions | false;
+  /**
+   * Header image used for copy-code buttons when none is given (WhatsApp hides
+   * copy buttons without a header image). Default: a neutral banner; false disables.
+   */
+  copyButtonHeaderImage?: Buffer | false;
   /** Automatically reject incoming calls. Default: false. */
   rejectCalls?: boolean;
   /** Mark incoming messages as read as soon as they arrive. Default: false. */
@@ -240,6 +245,7 @@ export class BerryClient {
         version: options.version,
         clearAuthOnLogout: options.clearAuthOnLogout,
         rejectCalls: options.rejectCalls,
+        copyButtonHeaderImage: options.copyButtonHeaderImage,
         autoReadMessages: options.autoReadMessages,
         alwaysOnline: options.alwaysOnline,
         messageStore:

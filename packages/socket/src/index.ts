@@ -57,9 +57,11 @@ import {
   interactivePayloadToMessageContent,
   interactiveNativeFlowAdditionalNodes,
   listToInteractiveMessageContent,
+  hasCopyButton,
   normalizeIncomingMessage,
   sanitizeHeaderText,
 } from "@berrysdk/wa-message";
+import { getDefaultCopyHeaderImage } from "./placeholder-image.js";
 import {
   abortableDelay,
   BoundedCache,
@@ -70,6 +72,7 @@ import {
 } from "./utils.js";
 
 export * from "./utils.js";
+export { createGradientPng, getDefaultCopyHeaderImage } from "./placeholder-image.js";
 
 /**
  * Optional persistent store for messages this session sent. WhatsApp asks the
@@ -132,6 +135,12 @@ export interface SocketOptions {
   autoReadMessages?: boolean;
   /** Show this session as "online" while connected. Default: false. */
   alwaysOnline?: boolean;
+  /**
+   * WhatsApp only shows copy-code buttons when the message header has an image.
+   * Messages with a copy button and no header image get this one (a neutral
+   * gradient banner by default). Pass your own image, or false to disable.
+   */
+  copyButtonHeaderImage?: Buffer | false;
 }
 
 export interface GroupParticipantResult {
@@ -488,7 +497,12 @@ export class BerrySocket {
   async sendReplyButtonsMessage(to: string, buttons: ButtonsPayload): Promise<WAMessage> {
     const content = buttonsPayloadToNativeFlowInteractiveContent(buttons);
 
-    const image = buttons.header?.image;
+    const fallbackImage = this.options.copyButtonHeaderImage === false
+      ? undefined
+      : this.options.copyButtonHeaderImage ?? getDefaultCopyHeaderImage();
+    const image =
+      buttons.header?.image ??
+      (hasCopyButton(buttons) && fallbackImage ? { buffer: fallbackImage, mimetype: "image/png" } : undefined);
     if (image) {
       // Same upload path carousel cards use; the image becomes the header.
       const media = await prepareWAMessageMedia(this.toCarouselImageMediaMessage(image), {
@@ -497,8 +511,8 @@ export class BerrySocket {
       });
       const interactive = (content as { interactiveMessage: proto.Message.IInteractiveMessage }).interactiveMessage;
       interactive.header = {
-        title: sanitizeHeaderText(buttons.header?.title ?? ""),
-        subtitle: buttons.header?.subtitle ? sanitizeHeaderText(buttons.header.subtitle) : undefined,
+        title: interactive.header?.title ?? sanitizeHeaderText(buttons.header?.title ?? ""),
+        subtitle: interactive.header?.subtitle ?? (buttons.header?.subtitle ? sanitizeHeaderText(buttons.header.subtitle) : undefined),
         hasMediaAttachment: true,
         imageMessage: media.imageMessage ?? undefined,
       };

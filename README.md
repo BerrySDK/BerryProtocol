@@ -240,6 +240,10 @@ await client.sendUrlButton(chatId, {
 });
 ```
 
+> WhatsApp only shows copy buttons when the message header has an image.
+> Berry adds a neutral banner automatically; pass `header: { image: { path: "./logo.png" } }`
+> or the `copyButtonHeaderImage` client option to use your own.
+
 ---
 
 ## Carousel Messages
