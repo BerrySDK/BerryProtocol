@@ -2,7 +2,7 @@ import { BerryClient } from "../../packages/core/dist/index.js";
 import qrcode from "qrcode-terminal";
 
 const sessionId = process.env.BERRY_TEST_SESSION_ID ?? "test-session-qr";
-const recipient = process.env.BERRY_TEST_TO ?? "5519997530219@s.whatsapp.net";
+const recipient = process.env.BERRY_TEST_TO ?? "5511999999999@s.whatsapp.net";
 const authMethod = process.env.BERRY_TEST_AUTH ?? "qr";
 const pairingPhone = process.env.BERRY_TEST_PHONE;
 

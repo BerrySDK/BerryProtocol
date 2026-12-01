@@ -39,7 +39,7 @@ otp.on("denied", (data) => {
 });
 
 // número
-const to = "5519997530219@s.whatsapp.net";
+const to = process.env.BERRY_TEST_TO ?? "5511999999999@s.whatsapp.net";
 
 // envia OTP
 const sent = await otp.send(to, {
