@@ -329,23 +329,44 @@ const copyButton = (code, displayText = "Copiar") => ({
 });
 
 /**
- * Variantes do botão de copiar com cabeçalho. Com cabeçalho "Cupom de
- * desconto" funcionou; com "3️⃣ Código de verificação" não. Estas variantes
- * separam as hipóteses: emoji no título x conteúdo de código de verificação.
- * Cada mensagem traz um código (E1, E2...) no texto.
+ * Variantes do botão de copiar. F1 é cópia exata do H1, que chegou no
+ * celular. Cada outra variante muda UMA coisa em relação ao F1, para
+ * descobrir o que faz o WhatsApp descartar a mensagem.
  */
 export const buildVariantPlan = () => {
-  const raw = (code, title, text, buttons) => ({
-    name: `${code} ${title}`,
-    run: (client, jid) =>
-      client.relayRaw(
-        jid,
-        interactive(`Variante ${code}\n${text}`, buttons, { header: { title, hasMediaAttachment: false } }),
-        { additionalNodes: bizNode() },
-      ),
-  });
-  const copy = (code) => copyButton(code, "Copiar código");
-  const reply = { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "✅ Recebi", id: "e_ok" }) };
+  const base = {
+    title: "Cupom de desconto",
+    text: "cabeçalho de texto",
+    footer: "BerryProtocol",
+    display: "Copiar cupom",
+    code: "BERRY10",
+    extra: [],
+  };
+  const variant = (code, label, changes = {}) => {
+    const v = { ...base, ...changes };
+    return {
+      name: `${code} ${label}`,
+      run: (client, jid) =>
+        client.relayRaw(
+          jid,
+          {
+            messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+            interactiveMessage: {
+              header: { title: v.title, hasMediaAttachment: false },
+              body: { text: `Variante ${code}: ${v.text}` },
+              footer: { text: v.footer },
+              nativeFlowMessage: {
+                buttons: [copyButton(v.code, v.display), ...v.extra],
+                messageParamsJson: "",
+                messageVersion: 1,
+              },
+            },
+          },
+          { additionalNodes: bizNode() },
+        ),
+    };
+  };
+  const reply = { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "✅ Recebi", id: "f_ok" }) };
   const url = {
     name: "cta_url",
     buttonParamsJson: JSON.stringify({
@@ -356,10 +377,17 @@ export const buildVariantPlan = () => {
   };
 
   return [
-    raw("E1", "3️⃣ Cupom de desconto", "Título com emoji, cupom BERRY10", [copy("BERRY10")]),
-    raw("E2", "Cupom de desconto", "Título sem emoji, cupom BERRY10 (controle, já funcionou)", [copy("BERRY10")]),
-    raw("E3", "Código de verificação", "Seu código é *482 913*. Toque no botão para copiar.", [copy("482913")]),
-    raw("E4", "Código de verificação", "Título sem emoji, mas copia BERRY10", [copy("BERRY10")]),
-    raw("E5", "Botões mistos", "Resposta + link + copiar, título sem emoji", [reply, url, copy("berry@pix.exemplo")]),
+    variant("F1", "controle, igual ao H1 (deve chegar)"),
+    variant("F2", "copia 482913 (só números)", { code: "482913" }),
+    variant("F3", "copia 482-913 (com hífen)", { code: "482-913" }),
+    variant("F4", "copia BERRY482913 (letras + números)", { code: "BERRY482913" }),
+    variant("F5", "copia berry@pix.exemplo (PIX e-mail)", { code: "berry@pix.exemplo" }),
+    variant("F6", "copia PIX aleatório", { code: "7f3c9a2e-41b8-4d6f-9c0e-2b5a8d1f6e34" }),
+    variant("F7", "botão chamado Copiar código", { display: "Copiar código" }),
+    variant("F8", "título Código de verificação", { title: "Código de verificação" }),
+    variant("F9", "texto fala de código", { text: "seu código é 482 913, toque para copiar" }),
+    variant("F10", "rodapé com marcador", { footer: "BerryProtocol • cta_copy" }),
+    variant("F11", "com botão de resposta", { extra: [reply] }),
+    variant("F12", "com resposta + link", { extra: [reply, url] }),
   ];
 };

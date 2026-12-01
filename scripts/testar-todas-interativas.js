@@ -8,8 +8,8 @@
 //   --pareamento=N    em vez de QR, gera um código de 8 dígitos para digitar no celular
 //                     (N = número do WhatsApp que vai ENVIAR as mensagens)
 //   --so=4,6,13       envia só esses passos do roteiro (números da lista)
-//   --variantes       envia variantes do botão de copiar (E1..E5), cada uma
-//                     com um código no texto, para ver quais o WhatsApp mostra
+//   --variantes       envia variantes do botão de copiar (F1..F12), cada uma
+//                     mudando uma coisa, para ver quais o WhatsApp mostra
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
