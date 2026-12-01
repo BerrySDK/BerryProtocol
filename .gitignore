@@ -13,6 +13,7 @@ packages/*/.tsbuildinfo
 berryprotocol.db
 berrysdk.db
 berry-teste.db
+diagnostico-whatsapp.txt
 berryapi.sqlite
 packages/berryapi/*.sqlite
 _reference_baileys2

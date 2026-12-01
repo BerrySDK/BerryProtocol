@@ -10,7 +10,11 @@
 //   --so=4,6,13       envia só esses passos do roteiro (números da lista)
 //   --variantes       envia variantes do botão de copiar (F1..F12), cada uma
 //                     mudando uma coisa, para ver quais o WhatsApp mostra
-import { rm } from "node:fs/promises";
+//   --diagnostico     envia 16 mensagens (controles + todos os tipos), acompanha
+//                     as confirmações do WhatsApp de cada uma (entregue, lida,
+//                     pedido de reenvio, erro), pergunta quais apareceram na tela
+//                     e salva um relatório em diagnostico-whatsapp.txt
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import pino from "pino";
@@ -18,6 +22,18 @@ import qrcode from "qrcode-terminal";
 
 import { BerryClient } from "../packages/core/dist/index.js";
 import { buildTestPlan, buildVariantPlan, normalizeTestNumber } from "./lib/interactive-test-plan.js";
+import { buildDiagnosticPlan, createDiagnosticLogStream } from "./lib/diagnostic-plan.js";
+
+// A biblioteca de criptografia (libsignal) imprime as sessões inteiras, com
+// chaves privadas, via console.info. Esconde essas linhas do terminal.
+const SIGNAL_NOISE = /^(Closing session|Opening session|Removing old closed session|Migrating session)/;
+const originalInfo = console.info.bind(console);
+console.info = (...values) => {
+  if (typeof values[0] === "string" && SIGNAL_NOISE.test(values[0])) {
+    return;
+  }
+  originalInfo(...values);
+};
 
 const SESSION_ID = "teste-interativas";
 const AUTH_FOLDER = join(process.cwd(), ".berry-sessions");
@@ -57,12 +73,16 @@ const main = async () => {
     console.log(c.warn("Sessão anterior apagada. Um QR code novo será gerado."));
   }
 
+  const diagnostic = flags.has("--diagnostico");
+  const diagnosticLog = createDiagnosticLogStream();
   const client = new BerryClient({
     sessionId: SESSION_ID,
     authFolder: AUTH_FOLDER,
     databasePath: "berry-teste.db",
     printQrInTerminal: false,
-    logger: pino({ level: process.env.BERRY_LOG_LEVEL ?? "silent" }),
+    logger: diagnostic
+      ? pino({ level: "debug" }, diagnosticLog)
+      : pino({ level: process.env.BERRY_LOG_LEVEL ?? "silent" }),
     rateLimit: { minIntervalPerChatMs: 1_500, jitterMs: 500 },
   });
 
@@ -135,6 +155,12 @@ const main = async () => {
     await client.sendText(vote.remoteJid, `🗳️ Voto recebido: *${options}*`).catch(() => undefined);
   });
 
+  if (diagnostic) {
+    await runDiagnostic(client, targetJid, ownJid, diagnosticLog);
+    await client.disconnect().catch(() => undefined);
+    process.exit(0);
+  }
+
   // ------------------------------------------------------------ envio
   const only = (flagValue("--so") ?? "")
     .split(",")
@@ -188,6 +214,141 @@ const main = async () => {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+};
+
+// ------------------------------------------------------------ diagnóstico
+
+const mask = (jid = "") => jid.replace(/^(\d{4})\d+(\d{4})@/, "$1*****$2@");
+
+const runDiagnostic = async (client, targetJid, ownJid, log) => {
+  const plan = buildDiagnosticPlan();
+  const acks = new Map();
+  client.on("message.ack", ({ messageId, ack }) => {
+    const state = acks.get(messageId) ?? new Set();
+    state.add(ack);
+    acks.set(messageId, state);
+  });
+
+  console.log(c.bold(`\n🔎 Diagnóstico: enviando ${plan.length} mensagens...\n`));
+  const rows = [];
+  for (const item of plan) {
+    try {
+      const messageId = await item.run(client, targetJid);
+      rows.push({ ...item, messageId });
+      console.log(`${c.ok("➜")} ${item.code} ${item.label}`);
+    } catch (error) {
+      rows.push({ ...item, error: error instanceof Error ? error.message : String(error) });
+      console.log(`${c.err("✖")} ${item.code} ${item.label} — ${c.err(rows.at(-1).error)}`);
+    }
+  }
+
+  const statusOf = (row) => {
+    const state = acks.get(row.messageId) ?? new Set();
+    return {
+      server: state.has("sent") || state.has("delivered") || state.has("read"),
+      delivered: state.has("delivered") || state.has("read"),
+      read: state.has("read"),
+      failed: state.has("failed"),
+      retries: log.retries.get(row.messageId) ?? 0,
+    };
+  };
+
+  console.log(c.info("\nAguardando as confirmações do WhatsApp (até 60s). Deixe o celular de destino com a internet ligada..."));
+  for (let waited = 0; waited < 60; waited += 5) {
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    const sent = rows.filter((row) => row.messageId);
+    const delivered = sent.filter((row) => statusOf(row).delivered).length;
+    console.log(c.info(`  ${waited + 5}s: ${delivered}/${sent.length} entregues ao aparelho`));
+    if (delivered === sent.length) {
+      break;
+    }
+  }
+
+  const yesNo = (value) => (value ? "sim" : "não");
+  const table = rows.map((row) => {
+    const status = row.messageId ? statusOf(row) : undefined;
+    return {
+      Código: row.code,
+      Tipo: row.label,
+      Servidor: row.error ? "ERRO" : status.failed ? "RECUSOU" : status.server ? "sim" : "?",
+      Entregue: status ? yesNo(status.delivered) : "-",
+      Lida: status ? yesNo(status.read) : "-",
+      Reenvios: status ? status.retries : "-",
+    };
+  });
+  console.log(c.bold("\nConfirmações recebidas do WhatsApp:"));
+  console.table(table);
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question(
+    c.bold("\nOlhe o celular de destino. Quais códigos APARECERAM na conversa?\n") +
+      "Digite os números separados por vírgula (ex.: 1,2,3,16) ou 'nenhum': ",
+  );
+  rl.close();
+  const visible = new Set(
+    answer
+      .split(/[^0-9]+/)
+      .map(Number)
+      .filter((value) => value > 0)
+      .map((value) => `D${String(value).padStart(2, "0")}`),
+  );
+
+  const lines = [];
+  lines.push("Diagnóstico BerryProtocol");
+  lines.push(`Data: ${new Date().toISOString()}`);
+  lines.push(`Node: ${process.version} | Plataforma: ${process.platform}`);
+  lines.push(`Remetente: ${mask(ownJid)} | Destino: ${mask(targetJid)}`);
+  lines.push("");
+  lines.push("Código | Tipo | Servidor | Entregue | Lida | Reenvios | Apareceu");
+  for (const row of rows) {
+    const status = row.messageId ? statusOf(row) : undefined;
+    lines.push(
+      [
+        row.code,
+        row.label,
+        row.error ? `ERRO: ${row.error}` : status.failed ? "RECUSOU" : status.server ? "sim" : "?",
+        status ? yesNo(status.delivered) : "-",
+        status ? yesNo(status.read) : "-",
+        status ? status.retries : "-",
+        yesNo(visible.has(row.code)),
+      ].join(" | "),
+    );
+  }
+  if (log.errors.length) {
+    lines.push("");
+    lines.push("Erros do transport:");
+    for (const error of log.errors.slice(0, 30)) {
+      lines.push(`- ${error.msg}${error.id ? ` (${error.id})` : ""}${error.detail ? `: ${String(error.detail).split("\n")[0]}` : ""}`);
+    }
+  }
+
+  lines.push("");
+  lines.push("Leitura automática:");
+  for (const row of rows) {
+    if (row.error) {
+      lines.push(`- ${row.code}: falhou ao enviar (${row.error}).`);
+      continue;
+    }
+    const status = statusOf(row);
+    const shown = visible.has(row.code);
+    if (shown) continue;
+    if (status.delivered) {
+      lines.push(`- ${row.code} (${row.label}): ENTREGUE ao aparelho mas NÃO apareceu -> o WhatsApp recebeu e descartou na exibição (formato ou política).`);
+    } else if (status.retries) {
+      lines.push(`- ${row.code} (${row.label}): o aparelho pediu reenvio ${status.retries}x e não confirmou -> problema de criptografia/sessão.`);
+    } else if (status.failed) {
+      lines.push(`- ${row.code} (${row.label}): o servidor do WhatsApp RECUSOU a mensagem.`);
+    } else {
+      lines.push(`- ${row.code} (${row.label}): o aparelho nunca confirmou o recebimento -> não chegou ao celular.`);
+    }
+  }
+
+  const report = lines.join("\n");
+  const reportPath = join(process.cwd(), "diagnostico-whatsapp.txt");
+  await writeFile(reportPath, report, "utf8");
+  console.log(`\n${report}\n`);
+  console.log(c.ok(`📄 Relatório salvo em ${reportPath}`));
+  console.log(c.bold("Copie esse relatório e me mande."));
 };
 
 main().catch((error) => {
