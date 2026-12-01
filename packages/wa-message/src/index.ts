@@ -301,7 +301,33 @@ export const carouselButtonToNativeFlowButton = (
   };
 };
 
+/**
+ * Wraps message content in viewOnceMessage, the container WhatsApp clients
+ * expect for some native-flow buttons (lists, carousels, cta_copy).
+ */
+export const wrapInViewOnce = (content: Record<string, unknown>): Record<string, unknown> => ({
+  viewOnceMessage: {
+    message: content,
+  },
+});
+
+/**
+ * Native-flow buttons. `cta_copy` only renders inside viewOnceMessage (it
+ * already worked inside carousels, which are wrapped, but not unwrapped), so
+ * messages containing a copy button are wrapped; quick_reply / cta_url stay
+ * unwrapped because that format is validated as working.
+ */
 export const buttonsPayloadToNativeFlowInteractiveContent = (
+  buttons: ButtonsPayload,
+): Record<string, unknown> => {
+  const content = buttonsPayloadToUnwrappedNativeFlowContent(buttons);
+  const hasCopyButton = buttons.buttons.some(
+    (button, index) => carouselButtonToNativeFlowButton(button, index).name === "cta_copy",
+  );
+  return hasCopyButton ? wrapInViewOnce(content) : content;
+};
+
+const buttonsPayloadToUnwrappedNativeFlowContent = (
   buttons: ButtonsPayload,
 ): Record<string, unknown> =>
   interactivePayloadToMessageContent({

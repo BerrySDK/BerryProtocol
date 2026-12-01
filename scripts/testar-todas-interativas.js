@@ -7,6 +7,9 @@
 //   --qr-grande       desenha o QR code maior (use se o QR pequeno não aparecer direito no CMD)
 //   --pareamento=N    em vez de QR, gera um código de 8 dígitos para digitar no celular
 //                     (N = número do WhatsApp que vai ENVIAR as mensagens)
+//   --so=4,6,13       envia só esses passos do roteiro (números da lista)
+//   --variantes       envia formatos alternativos das mensagens 04, 06, 13 e 15,
+//                     cada uma com um código (4A, 4B...) para comparar no celular
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -14,7 +17,7 @@ import pino from "pino";
 import qrcode from "qrcode-terminal";
 
 import { BerryClient } from "../packages/core/dist/index.js";
-import { buildTestPlan, normalizeTestNumber } from "./lib/interactive-test-plan.js";
+import { buildTestPlan, buildVariantPlan, normalizeTestNumber } from "./lib/interactive-test-plan.js";
 
 const SESSION_ID = "teste-interativas";
 const AUTH_FOLDER = join(process.cwd(), ".berry-sessions");
@@ -133,7 +136,15 @@ const main = async () => {
   });
 
   // ------------------------------------------------------------ envio
-  const plan = buildTestPlan();
+  const only = (flagValue("--so") ?? "")
+    .split(",")
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value > 0);
+  const fullPlan = flags.has("--variantes") ? buildVariantPlan() : buildTestPlan();
+  const plan = only.length ? fullPlan.filter((_, index) => only.includes(index + 1)) : fullPlan;
+  if (!plan.length) {
+    throw new Error(`Nenhum passo corresponde a --so=${flagValue("--so")}.`);
+  }
   const results = [];
   console.log(c.bold(`\nEnviando ${plan.length} mensagens...\n`));
 

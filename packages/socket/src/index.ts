@@ -465,10 +465,13 @@ export class BerrySocket {
   }
 
   async sendLegacyButtonsMessage(to: string, buttons: ButtonsPayload): Promise<WAMessage> {
+    // Like the legacy list, legacy buttons need a biz node or current clients
+    // drop them silently.
     return this.relayPreparedMessage(
       "buttons-legacy",
       to,
       buttonsPayloadToLegacyButtonsMessageContent(buttons),
+      { additionalNodes: interactiveNativeFlowAdditionalNodes() },
     );
   }
 
@@ -770,6 +773,24 @@ export class BerrySocket {
         : undefined,
     );
     return Buffer.isBuffer(data) ? data : Buffer.from(data);
+  }
+
+  /**
+   * Advanced: relays arbitrary message content with optional extra stanza nodes
+   * (e.g. the `biz` node interactive messages need). Useful to experiment with
+   * new WhatsApp formats.
+   */
+  async relayContent(
+    to: string,
+    content: Record<string, unknown>,
+    options?: { additionalNodes?: BinaryNode[] },
+  ): Promise<WAMessage> {
+    return this.relayPreparedMessage("raw", to, content, options);
+  }
+
+  /** True when `messageId` is a message this session sent (memory cache or store). */
+  async isOwnMessage(messageId: string): Promise<boolean> {
+    return (await this.getSentMessage(messageId)) !== undefined;
   }
 
   /**

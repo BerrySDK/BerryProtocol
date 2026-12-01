@@ -53,6 +53,21 @@ describe("BerrySocket retry cache", () => {
     assert.ok(await getSentMessage(socket, legacy.key.id!));
   });
 
+  it("relays legacy buttons with the biz node current clients require", async () => {
+    const socket = new BerrySocket({ sessionId: "test", logger: silentLogger }, new BerryEventBus());
+    const relayed = withFakeTransport(socket);
+    await socket.sendLegacyButtonsMessage("5511999999999@s.whatsapp.net", { text: "Oi", buttons: [{ id: "1", title: "Um" }] });
+    assert.equal((relayed[0].options.additionalNodes?.[0] as { tag: string }).tag, "biz");
+  });
+
+  it("knows which messages it sent (used for reaction authorship)", async () => {
+    const socket = new BerrySocket({ sessionId: "test", logger: silentLogger }, new BerryEventBus());
+    withFakeTransport(socket);
+    const sent = await socket.sendReplyButtonsMessage("5511999999999@s.whatsapp.net", { text: "Oi", buttons: [{ id: "1", title: "Um" }] });
+    assert.equal(await socket.isOwnMessage(sent.key.id!), true);
+    assert.equal(await socket.isOwnMessage("SOMEONE_ELSES"), false);
+  });
+
   it("falls back to the persistent message store", async () => {
     const backend = new Map<string, Uint8Array>();
     const messageStore = createEncodedMessageStore({

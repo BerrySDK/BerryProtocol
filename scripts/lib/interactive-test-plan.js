@@ -265,9 +265,10 @@ export const buildTestPlan = () => {
     },
     {
       name: "Reação na mensagem de abertura",
-      run: (client, jid) => {
+      run: async (client, jid) => {
         if (!state.introId) {
-          throw new Error("a mensagem de abertura não foi enviada");
+          // Rodando só este passo (--so): cria uma mensagem para receber a reação.
+          state.introId = (await client.sendText(jid, "1️⃣0️⃣ Esta mensagem vai receber uma reação 🍇")).id;
         }
         return client.sendReaction(jid, "🍇", state.introId);
       },
@@ -295,3 +296,139 @@ export const buildTestPlan = () => {
     },
   ];
 };
+
+// --------------------------------------------------------------- variantes
+
+const bizNode = (name = "mixed") => [
+  {
+    tag: "biz",
+    attrs: {},
+    content: [
+      {
+        tag: "interactive",
+        attrs: { type: "native_flow", v: "1" },
+        content: [{ tag: "native_flow", attrs: { v: "9", name } }],
+      },
+    ],
+  },
+];
+
+const interactive = (text, buttons, extra = {}) => ({
+  messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+  interactiveMessage: {
+    body: { text },
+    footer: { text: "BerryProtocol • variante" },
+    nativeFlowMessage: { buttons, messageParamsJson: "", messageVersion: 1 },
+    ...extra,
+  },
+});
+
+const viewOnce = (message) => ({ viewOnceMessage: { message } });
+
+const copyButton = (withId = false) => ({
+  name: "cta_copy",
+  buttonParamsJson: JSON.stringify({
+    display_text: "Copiar código",
+    ...(withId ? { id: "copiar_codigo" } : {}),
+    copy_code: "482913",
+  }),
+});
+
+const mixedButtons = [
+  { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "✅ Recebi", id: "misto_ok" }) },
+  {
+    name: "cta_url",
+    buttonParamsJson: JSON.stringify({
+      display_text: "Site",
+      url: "https://www.npmjs.com/package/berryprotocol",
+      merchant_url: "https://www.npmjs.com/package/berryprotocol",
+    }),
+  },
+  { name: "cta_copy", buttonParamsJson: JSON.stringify({ display_text: "Copiar PIX", copy_code: "berry@pix.exemplo" }) },
+];
+
+const legacyButtons = (code) => ({
+  buttonsMessage: {
+    contentText: `Variante ${code}: botões legados`,
+    footerText: "BerryProtocol • variante",
+    buttons: [
+      { buttonId: `legado_${code}_1`, buttonText: { displayText: "Legado 1" }, type: 1 },
+      { buttonId: `legado_${code}_2`, buttonText: { displayText: "Legado 2" }, type: 1 },
+    ],
+    headerType: 1,
+  },
+});
+
+/**
+ * Formatos alternativos das mensagens que falharam (04, 06, 13 e 15). Cada
+ * mensagem traz um código (4A, 4B...) para dizer qual apareceu no celular.
+ * A = formato antigo (falhou), B = nova correção padrão, C/D = alternativas.
+ */
+export const buildVariantPlan = () => [
+  {
+    name: "4A copiar, sem embrulho (formato antigo)",
+    run: (client, jid) => client.relayRaw(jid, interactive("Variante 4A: copiar código", [copyButton()]), { additionalNodes: bizNode() }),
+  },
+  {
+    name: "4B copiar, viewOnce (nova correção)",
+    run: (client, jid) =>
+      client.sendCopyButton(jid, { text: "Variante 4B: copiar código", code: "482913", buttonText: "Copiar código" }),
+  },
+  {
+    name: "4C copiar, viewOnce + id + cabeçalho",
+    run: (client, jid) =>
+      client.relayRaw(
+        jid,
+        viewOnce(interactive("Variante 4C: copiar código", [copyButton(true)], { header: { title: "Código", hasMediaAttachment: false } })),
+        { additionalNodes: bizNode() },
+      ),
+  },
+  {
+    name: "4D copiar, sem embrulho + id",
+    run: (client, jid) => client.relayRaw(jid, interactive("Variante 4D: copiar código", [copyButton(true)]), { additionalNodes: bizNode() }),
+  },
+  {
+    name: "6A mistos, sem embrulho (formato antigo)",
+    run: (client, jid) => client.relayRaw(jid, interactive("Variante 6A: botões mistos", mixedButtons), { additionalNodes: bizNode() }),
+  },
+  {
+    name: "6B mistos, viewOnce (nova correção)",
+    run: (client, jid) =>
+      client.sendButtons(jid, {
+        text: "Variante 6B: botões mistos",
+        footer: "BerryProtocol • variante",
+        buttons: [
+          { id: "misto_ok", title: "✅ Recebi" },
+          { id: "misto_site", title: "Site", kind: "cta_url", url: "https://www.npmjs.com/package/berryprotocol" },
+          { id: "misto_pix", title: "Copiar PIX", kind: "copy_code", code: "berry@pix.exemplo" },
+        ],
+      }),
+  },
+  {
+    name: "13 reação (correção: fromMe automático)",
+    run: async (client, jid) => {
+      const target = await client.sendText(jid, "Variante 13: esta mensagem deve ganhar uma reação 🍇");
+      return client.sendReaction(jid, "🍇", target.id);
+    },
+  },
+  {
+    name: "15A legados, sem nó biz (formato antigo)",
+    run: (client, jid) => client.relayRaw(jid, legacyButtons("15A")),
+  },
+  {
+    name: "15B legados + nó biz (nova correção)",
+    run: (client, jid) =>
+      client.sendLegacyButtons(jid, {
+        text: "Variante 15B: botões legados",
+        footer: "BerryProtocol • variante",
+        buttons: [
+          { id: "legado_15B_1", title: "Legado 1" },
+          { id: "legado_15B_2", title: "Legado 2" },
+        ],
+      }),
+  },
+  {
+    name: "15C legados, viewOnce + nó biz",
+    run: (client, jid) => client.relayRaw(jid, viewOnce(legacyButtons("15C")), { additionalNodes: bizNode() }),
+  },
+];

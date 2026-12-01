@@ -9,7 +9,7 @@ import pino, { type Logger } from "pino";
 import qrcode from "qrcode-terminal";
 import { randomUUID } from "node:crypto";
 import { type URL } from "node:url";
-import type { AnyMessageContent } from "@berrysdk/transport";
+import type { AnyMessageContent, BinaryNode } from "@berrysdk/transport";
 import { SessionManager, SQLiteSessionStore } from "@berrysdk/auth";
 import {
   type BerryAuthOptions,
@@ -168,6 +168,8 @@ export interface BerrySendMessageContent {
     key?: {
       id?: string;
       remoteJid?: string;
+      fromMe?: boolean;
+      participant?: string;
     };
   };
   location?: {
@@ -543,19 +545,45 @@ export class BerryClient {
     });
   }
 
+  /**
+   * Reacts to a message. WhatsApp identifies the target by id + author, so
+   * `fromMe` must match who sent it; when omitted it is detected from the
+   * messages this session sent. In groups pass `participant` for others' messages.
+   */
   async sendReaction(
     to: string,
     emoji: string,
     targetMessageId: string,
+    options?: { fromMe?: boolean; participant?: string },
   ): Promise<OutgoingMessage> {
+    const fromMe = options?.fromMe ?? (await this.socket.isOwnMessage(targetMessageId));
     return this.sendMessage(to, {
       react: {
         text: emoji,
         key: {
           id: targetMessageId,
-          remoteJid: to,
+          remoteJid: assertWhatsAppJid(to),
+          fromMe,
+          ...(options?.participant ? { participant: assertWhatsAppJid(options.participant) } : {}),
         },
       },
+    });
+  }
+
+  /**
+   * Advanced: relays raw message content with optional extra stanza nodes.
+   * Bypasses Berry's builders; use it to experiment with WhatsApp formats.
+   */
+  async relayRaw(
+    to: string,
+    content: Record<string, unknown>,
+    options?: { additionalNodes?: BinaryNode[] },
+  ): Promise<{ id: string }> {
+    return this.queue.enqueue(async () => {
+      const recipientJid = assertWhatsAppJid(to);
+      await this.pace(recipientJid, 0);
+      const result = await this.socket.relayContent(recipientJid, content, options);
+      return { id: result.key.id ?? "" };
     });
   }
 
