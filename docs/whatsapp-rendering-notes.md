@@ -171,6 +171,8 @@ Device test (December 2026), same session and recipient:
 | `cta_copy` inside a carousel card (cards always have a header) | image | **shown** |
 | `quick_reply` / `cta_url` without header | none | shown |
 
+The header title must be plain text: a copy-button message whose generated title was `3️⃣ Código de verificação` was dropped, while `Cupom de desconto` rendered. Berry strips emoji, markdown and line breaks from header titles (`sanitizeHeaderText`, max 60 characters).
+
 Berry therefore adds a header automatically when a message has a copy button and none was given (`ensureHeaderForCopyButtons` in `packages/wa-message`): the first line of a multi-line text becomes the title, otherwise the footer or the button label. Pass `header` explicitly to control it.
 
 Working builder:

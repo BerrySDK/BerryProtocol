@@ -58,6 +58,7 @@ import {
   interactiveNativeFlowAdditionalNodes,
   listToInteractiveMessageContent,
   normalizeIncomingMessage,
+  sanitizeHeaderText,
 } from "@berrysdk/wa-message";
 import {
   abortableDelay,
@@ -496,8 +497,8 @@ export class BerrySocket {
       });
       const interactive = (content as { interactiveMessage: proto.Message.IInteractiveMessage }).interactiveMessage;
       interactive.header = {
-        title: buttons.header?.title ?? "",
-        subtitle: buttons.header?.subtitle,
+        title: sanitizeHeaderText(buttons.header?.title ?? ""),
+        subtitle: buttons.header?.subtitle ? sanitizeHeaderText(buttons.header.subtitle) : undefined,
         hasMediaAttachment: true,
         imageMessage: media.imageMessage ?? undefined,
       };

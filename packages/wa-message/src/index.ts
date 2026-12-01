@@ -311,8 +311,23 @@ export const wrapInViewOnce = (content: Record<string, unknown>): Record<string,
   },
 });
 
-/** Strips WhatsApp markdown (*bold*, _italic_, ~strike~, `mono`) from a line. */
-const stripWhatsAppMarkdown = (text: string): string => text.replace(/[*_~`]/g, "").trim();
+const MAX_HEADER_TEXT_LENGTH = 60;
+
+/**
+ * Header text of interactive messages must be plain: WhatsApp drops the whole
+ * message when the header title has emoji (validated on devices: "3️⃣ Código"
+ * was dropped, "Cupom de desconto" rendered), markdown or line breaks.
+ * Removes those and caps the length at 60 characters.
+ */
+export const sanitizeHeaderText = (text: string): string =>
+  text
+    .replace(/[0-9#*]\u{FE0F}?\u{20E3}/gu, "") // keycap emoji like 3️⃣ (before markdown, * is a keycap base)
+    .replace(/[*_~`]/g, "")
+    .replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u{FE0F}|\u{20E3}|\u{200D}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_HEADER_TEXT_LENGTH)
+    .trim();
 
 /**
  * WhatsApp only renders `cta_copy` when the interactive message has a header
@@ -331,12 +346,14 @@ export const ensureHeaderForCopyButtons = (buttons: ButtonsPayload): ButtonsPayl
 
   const [firstLine, ...rest] = buttons.text.split("\n");
   const body = rest.join("\n").trim();
-  if (body && stripWhatsAppMarkdown(firstLine)) {
-    return { ...buttons, header: { title: stripWhatsAppMarkdown(firstLine) }, text: body };
+  const firstLineTitle = sanitizeHeaderText(firstLine);
+  if (body && firstLineTitle) {
+    return { ...buttons, header: { title: firstLineTitle }, text: body };
   }
 
   const copyButton = buttons.buttons.find((button) => button.kind === "copy_code");
-  const title = buttons.footer ?? copyButton?.title ?? "Código";
+  const title =
+    [buttons.footer, copyButton?.title].map((value) => sanitizeHeaderText(value ?? "")).find(Boolean) ?? "Código";
   return { ...buttons, header: { title } };
 };
 
@@ -356,8 +373,8 @@ const buttonsPayloadToUnwrappedNativeFlowContent = (
     header:
       buttons.header && (buttons.header.title || buttons.header.subtitle)
         ? {
-            title: buttons.header.title ?? "",
-            subtitle: buttons.header.subtitle,
+            title: sanitizeHeaderText(buttons.header.title ?? ""),
+            subtitle: buttons.header.subtitle ? sanitizeHeaderText(buttons.header.subtitle) : undefined,
             hasMediaAttachment: false,
           }
         : undefined,

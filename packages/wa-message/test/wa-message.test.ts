@@ -11,6 +11,7 @@ import {
   extractMessageEdit,
   extractMessageRevoke,
   messageTimestampToIso,
+  sanitizeHeaderText,
   normalizeIncomingMessage,
   normalizeMessageText,
 } from "../src/index.js";
@@ -118,6 +119,27 @@ describe("button builders", () => {
 
     const replyOnly = buttonsPayloadToNativeFlowInteractiveContent({ text: "a\nb", buttons: [{ id: "r", title: "R" }] }) as Content;
     assert.equal(replyOnly.interactiveMessage.header, null);
+  });
+
+  it("keeps header titles plain: no emoji, markdown or line breaks (WhatsApp drops them)", () => {
+    assert.equal(sanitizeHeaderText("3️⃣ *Código de verificação*"), "Código de verificação");
+    assert.equal(sanitizeHeaderText("1️⃣1️⃣ Passo #2"), "Passo #2");
+    assert.equal(sanitizeHeaderText("🍇 Berry 👍🏽 🇧🇷 👨‍👩‍👧"), "Berry");
+    assert.equal(sanitizeHeaderText("linha 1\nlinha 2"), "linha 1 linha 2");
+    assert.equal(sanitizeHeaderText("x".repeat(80)).length, 60);
+
+    const content = buttonsPayloadToNativeFlowInteractiveContent({
+      text: "5️⃣ *Botões mistos*\nTrês tipos.",
+      buttons: [{ id: "c", title: "Copiar", kind: "copy_code", code: "x" }],
+    }) as { interactiveMessage: proto.Message.IInteractiveMessage };
+    assert.equal(content.interactiveMessage.header?.title, "Botões mistos");
+
+    const explicit = buttonsPayloadToNativeFlowInteractiveContent({
+      header: { title: "🔥 Oferta" },
+      text: "a",
+      buttons: [{ id: "r", title: "R" }],
+    }) as { interactiveMessage: proto.Message.IInteractiveMessage };
+    assert.equal(explicit.interactiveMessage.header?.title, "Oferta");
   });
 
   it("adds an optional title header to native flow buttons", () => {

@@ -6,7 +6,7 @@ All notable changes to this public repository will be documented here.
 
 ### Fixed (validated on a real device)
 
-- copy-code (`cta_copy`) buttons were dropped by WhatsApp unless the message had a header; Berry now adds one automatically (first line of the text, or the footer/button label). Button messages also accept an explicit `header` with title and/or image
+- copy-code (`cta_copy`) buttons were dropped by WhatsApp unless the message had a header; Berry now adds one automatically (first line of the text, or the footer/button label). Button messages also accept an explicit `header` with title and/or image; header titles are sanitized (no emoji, markdown or line breaks, max 60 characters), since WhatsApp drops messages whose header title has emoji
 - reactions to this session's own messages were ignored because `fromMe` was missing; it is now detected automatically
 - legacy `buttonsMessage` is relayed with the `biz` node current clients require
 

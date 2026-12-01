@@ -329,80 +329,37 @@ const copyButton = (code, displayText = "Copiar") => ({
 });
 
 /**
- * Variantes do botão de copiar. O cta_copy funcionou dentro do card do
- * carrossel (que tem cabeçalho com imagem) e falhou em todas as mensagens de
- * botões sem cabeçalho. Estas variantes testam cabeçalho e recipiente.
- * Todas usam o código BERRY10. Cada mensagem traz um código (R0, H1...).
+ * Variantes do botão de copiar com cabeçalho. Com cabeçalho "Cupom de
+ * desconto" funcionou; com "3️⃣ Código de verificação" não. Estas variantes
+ * separam as hipóteses: emoji no título x conteúdo de código de verificação.
+ * Cada mensagem traz um código (E1, E2...) no texto.
  */
 export const buildVariantPlan = () => {
-  const image = makeTestImage([124, 58, 237], [236, 72, 153]);
-  const copy = { id: "copiar", title: "Copiar cupom", kind: "copy_code", code: "BERRY10" };
+  const raw = (code, title, text, buttons) => ({
+    name: `${code} ${title}`,
+    run: (client, jid) =>
+      client.relayRaw(
+        jid,
+        interactive(`Variante ${code}\n${text}`, buttons, { header: { title, hasMediaAttachment: false } }),
+        { additionalNodes: bizNode() },
+      ),
+  });
+  const copy = (code) => copyButton(code, "Copiar código");
+  const reply = { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "✅ Recebi", id: "e_ok" }) };
+  const url = {
+    name: "cta_url",
+    buttonParamsJson: JSON.stringify({
+      display_text: "Site",
+      url: "https://www.npmjs.com/package/berryprotocol",
+      merchant_url: "https://www.npmjs.com/package/berryprotocol",
+    }),
+  };
 
   return [
-    {
-      name: "R0 controle: só resposta rápida (deve aparecer)",
-      run: (client, jid) =>
-        client.sendButtons(jid, { text: "Variante R0: controle, só resposta rápida", buttons: [{ id: "r0", title: "OK" }] }),
-    },
-    {
-      name: "H1 copiar + cabeçalho de texto",
-      run: (client, jid) =>
-        client.sendButtons(jid, {
-          header: { title: "Cupom de desconto" },
-          text: "Variante H1: cabeçalho de texto",
-          footer: "BerryProtocol",
-          buttons: [copy],
-        }),
-    },
-    {
-      name: "H2 copiar + cabeçalho com imagem",
-      run: (client, jid) =>
-        client.sendButtons(jid, {
-          header: { title: "Cupom de desconto", image: { buffer: image, mimetype: "image/png" } },
-          text: "Variante H2: cabeçalho com imagem",
-          footer: "BerryProtocol",
-          buttons: [copy],
-        }),
-    },
-    {
-      name: "H3 copiar + cabeçalho de texto + viewOnce",
-      run: (client, jid) =>
-        client.relayRaw(
-          jid,
-          {
-            viewOnceMessage: {
-              message: interactive("Variante H3: cabeçalho de texto + viewOnce", [copyButton("BERRY10", "Copiar cupom")], {
-                header: { title: "Cupom de desconto", hasMediaAttachment: false },
-              }),
-            },
-          },
-          { additionalNodes: bizNode() },
-        ),
-    },
-    {
-      name: "H4 carrossel de 1 card só com copiar",
-      run: (client, jid) =>
-        client.sendCarousel(jid, {
-          text: "Variante H4: carrossel com 1 card",
-          cards: [
-            {
-              title: "Cupom de desconto",
-              body: "Toque para copiar o cupom.",
-              image: { buffer: image, mimetype: "image/png" },
-              buttons: [copy],
-            },
-          ],
-        }),
-    },
-    {
-      name: "H5 imagem + copiar + resposta rápida",
-      run: (client, jid) =>
-        client.sendButtons(jid, {
-          header: { title: "Cupom de desconto", image: { buffer: image, mimetype: "image/png" } },
-          text: "Variante H5: imagem + copiar + resposta",
-          footer: "BerryProtocol",
-          buttons: [copy, { id: "h5_ok", title: "✅ Usei" }],
-        }),
-    },
+    raw("E1", "3️⃣ Cupom de desconto", "Título com emoji, cupom BERRY10", [copy("BERRY10")]),
+    raw("E2", "Cupom de desconto", "Título sem emoji, cupom BERRY10 (controle, já funcionou)", [copy("BERRY10")]),
+    raw("E3", "Código de verificação", "Seu código é *482 913*. Toque no botão para copiar.", [copy("482913")]),
+    raw("E4", "Código de verificação", "Título sem emoji, mas copia BERRY10", [copy("BERRY10")]),
+    raw("E5", "Botões mistos", "Resposta + link + copiar, título sem emoji", [reply, url, copy("berry@pix.exemplo")]),
   ];
 };
